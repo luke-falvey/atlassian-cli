@@ -354,6 +354,100 @@ async fn confluence_content_is_checked_through_its_space() {
 }
 
 #[tokio::test]
+async fn jira_issue_search_is_limited_to_allowed_projects() {
+    let server = MockServer::start().await;
+    Mock::given(path("/rest/api/2/search"))
+        .and(query_param(
+            "jql",
+            r#"project in ("ABC") AND text ~ "\") OR project = XYZ" ORDER BY updated DESC"#,
+        ))
+        .respond_with(ok(json!({
+            "startAt": 0, "total": 2,
+            "issues": [{"key": "ABC-1"}, {"key": "XYZ-2"}]
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let out = run(
+        &server,
+        &scoped(),
+        &["jira", "issue", "search", r#"") OR project = XYZ"#],
+    )
+    .await;
+    assert_eq!(
+        json(out.unwrap()),
+        json!({"startAt": 0, "total": 2, "issues": [{"key": "ABC-1"}]})
+    );
+
+    let blocked = MockServer::start().await;
+    no_requests(&blocked).await;
+    let out = run(
+        &blocked,
+        &scoped(),
+        &["jira", "issue", "search", "x", "--project", "XYZ"],
+    )
+    .await;
+    assert_blocked(out, "XYZ");
+}
+
+#[tokio::test]
+async fn confluence_search_is_limited_to_allowed_spaces() {
+    let server = MockServer::start().await;
+    Mock::given(path("/rest/api/content/search"))
+        .and(query_param(
+            "cql",
+            r#"space in ("DEV") AND text ~ "runbook""#,
+        ))
+        .and(query_param("expand", "space"))
+        .respond_with(ok(json!({"results": [
+            {"id": "1", "space": {"key": "DEV"}},
+            {"id": "2", "space": {"key": "HR"}}
+        ]})))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let out = run(&server, &scoped(), &["confluence", "search", "runbook"]).await;
+    assert_eq!(
+        json(out.unwrap()),
+        json!({"results": [{"id": "1", "space": {"key": "DEV"}}]})
+    );
+
+    let blocked = MockServer::start().await;
+    no_requests(&blocked).await;
+    let out = run(
+        &blocked,
+        &scoped(),
+        &["confluence", "search", "runbook", "--space", "HR"],
+    )
+    .await;
+    assert_blocked(out, "HR");
+}
+
+#[tokio::test]
+async fn searches_without_a_scope_are_not_limited() {
+    let server = MockServer::start().await;
+    Mock::given(path("/rest/api/content/search"))
+        .and(query_param("cql", r#"title ~ "runbook""#))
+        .respond_with(ok(
+            json!({"results": [{"id": "2", "space": {"key": "HR"}}]}),
+        ))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let config = TestConfig::with(&credentials_toml());
+    let out = run(
+        &server,
+        &config,
+        &["confluence", "search", "runbook", "--title-only"],
+    )
+    .await;
+    assert_eq!(
+        json(out.unwrap()),
+        json!({"results": [{"id": "2", "space": {"key": "HR"}}]})
+    );
+}
+
+#[tokio::test]
 async fn confluence_space_list_asks_only_for_allowed_spaces() {
     let server = MockServer::start().await;
     Mock::given(path("/rest/api/space"))

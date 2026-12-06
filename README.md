@@ -25,7 +25,7 @@ are builds for `linux-amd64`, `linux-arm64`, `macos-amd64` (Intel) and
 `macos-arm64` (Apple Silicon):
 
 ```sh
-version=v0.2.0 platform=linux-amd64
+version=v0.3.0 platform=linux-amd64
 base=https://github.com/luke-falvey/atlassian-cli/releases/download/$version
 curl -fLO "$base/atlassian-$version-$platform.tar.gz"
 curl -fLO "$base/atlassian-$version-$platform.tar.gz.sha256"
@@ -124,7 +124,8 @@ For a product with a scope:
   - A sprint: checked through its board.
   - An epic id: its key is fetched and checked.
 - **Lists are limited and filtered.**
-  - `jira issue list` only queries the allowed projects.
+  - `jira issue list` and `jira issue search` only query the allowed
+    projects, and `confluence search` only the allowed spaces.
   - `confluence space list` only asks for the allowed spaces.
   - `agile board list` and `confluence content list` need an allowed
     `--project` or `--space`.
@@ -165,9 +166,11 @@ If the log can't be written, the command fails instead of running unlogged.
 atlassian jira myself
 atlassian jira issue get ABC-123 --fields summary,status --expand changelog
 atlassian jira issue list --project ABC --open --assignee me --all
+atlassian jira issue search "login timeout" --project ABC --open
 atlassian agile board sprints 42 --state active
 atlassian confluence content list --space DEV --type page --limit 10
 atlassian confluence content get 123456 --expand body.storage,version
+atlassian confluence search "release checklist" --space DEV --type page
 atlassian bitbucket pull-request list PROJ my-repo --state OPEN
 atlassian bitbucket file content PROJ my-repo README.md --at refs/heads/main
 
@@ -177,6 +180,21 @@ atlassian jira raw /rest/api/2/application-properties -q key=jira.title
 
 Use `--help` at any level (`atlassian bitbucket --help`,
 `atlassian jira issue --help`) to see the resources, actions and options.
+
+### Text search
+
+`jira issue search <TEXT>` and `confluence search <TEXT>` find issues and
+content whose text matches. There is still no free-form JQL or CQL: the
+CLI builds the query from the text and fixed filters, quoting every value.
+
+- **Jira** searches the summary, description, comments and text fields
+  (`--summary-only` for the summary), and takes every `jira issue list`
+  filter (`--project`, `--assignee`, `--status`, `--open`, ...).
+- **Confluence** searches titles, bodies and labels (`--title-only` for
+  titles), filtered by `--space`, `--type` and `--updated-since`, sorted by
+  `--order-by relevance` (default), `updated`, `created` or `title`.
+- Words match separately, with stemming. For a phrase, put double quotes
+  inside the argument: `'"exact phrase"'`. `*` and `?` are wildcards.
 
 ### Output
 
@@ -194,9 +212,9 @@ page and prints the items as one JSON array.
 
 | Product | Resources |
 |---------|-----------|
-| `jira` | `server-info`, `myself`, `issue` (list, get, comments, worklogs, transitions, watchers, votes, remote-links), `project` (list, get, components, versions, statuses, roles), `user` (get, search), `group` (members, search), `field`, `issue-type`, `issue-link-type`, `priority`, `status`, `resolution`, `filter` (get, favourite), `dashboard`, `raw` |
+| `jira` | `server-info`, `myself`, `issue` (list, search, get, comments, worklogs, transitions, watchers, votes, remote-links), `project` (list, get, components, versions, statuses, roles), `user` (get, search), `group` (members, search), `field`, `issue-type`, `issue-link-type`, `priority`, `status`, `resolution`, `filter` (get, favourite), `dashboard`, `raw` |
 | `agile` | `board` (list, get, configuration, sprints, issues, backlog, epics), `sprint` (get, issues), `epic` (get, issues), `raw` |
-| `confluence` | `space` (list, get, content), `content` (list, get, children, descendants, attachments, comments, labels, history), `user` (current, get), `group` (list, members), `raw` |
+| `confluence` | `space` (list, get, content), `content` (list, get, children, descendants, attachments, comments, labels, history), `search`, `user` (current, get), `group` (list, members), `raw` |
 | `bitbucket` | `application-properties`, `project`, `repo`, `branch` (list, default), `tag`, `commit` (list, get, changes), `pull-request` (list, get, activities, changes, commits), `file` (list, browse, content), `user`, `group`, `raw` |
 
 ## Using with Claude and other LLM agents

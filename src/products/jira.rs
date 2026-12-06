@@ -61,6 +61,13 @@ pub enum JiraCommand {
 pub enum IssueCmd {
     /// List issues, filtered by project, people, status, type and dates.
     List(IssueListArgs),
+    /// Find issues whose text matches, with the same filters as `list`.
+    ///
+    /// Searches the summary, description, comments and text custom fields
+    /// (or only the summary with `--summary-only`). Words are matched
+    /// separately, with stemming; put a phrase in double quotes inside the
+    /// argument (`'"exact phrase"'`), and use `*` or `?` as wildcards.
+    Search(Box<IssueSearchArgs>),
     /// Get an issue by key or id.
     Get {
         /// Issue key or id, e.g. `ABC-123`.
@@ -148,6 +155,41 @@ pub struct IssueListArgs {
     pub page: PageArgs,
 }
 
+/// `jira issue search`: a text match plus every `issue list` filter.
+#[derive(Debug, Clone, clap::Args)]
+pub struct IssueSearchArgs {
+    /// Text to search for, e.g. `login timeout`.
+    #[arg(value_parser = parse_search_text)]
+    pub text: String,
+    /// Match the summary only, not the description, comments and other
+    /// text fields.
+    #[arg(long)]
+    pub summary_only: bool,
+    #[command(flatten)]
+    pub filters: IssueListArgs,
+}
+
+impl IssueSearchArgs {
+    /// The `list` query with the text condition first.
+    pub fn query(&self) -> IssueQuery {
+        let mut query = self.filters.query();
+        let field = if self.summary_only { "summary" } else { "text" };
+        query
+            .clauses
+            .insert(0, format!("{field} ~ {}", jql_string(&self.text)));
+        query
+    }
+}
+
+/// Search text must contain something to match.
+pub(crate) fn parse_search_text(s: &str) -> Result<String, String> {
+    if s.trim().is_empty() {
+        Err("search text must not be empty".into())
+    } else {
+        Ok(s.to_string())
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum IssueOrder {
     Updated,
@@ -156,7 +198,7 @@ pub enum IssueOrder {
     Key,
 }
 
-fn parse_project_key(s: &str) -> Result<String, String> {
+pub(crate) fn parse_project_key(s: &str) -> Result<String, String> {
     let ok = s.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
         && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
     if ok {
@@ -166,7 +208,7 @@ fn parse_project_key(s: &str) -> Result<String, String> {
     }
 }
 
-fn parse_period(s: &str) -> Result<String, String> {
+pub(crate) fn parse_period(s: &str) -> Result<String, String> {
     let (number, unit) = s.split_at(s.len().saturating_sub(1));
     if !number.is_empty()
         && number.chars().all(|c| c.is_ascii_digit())
@@ -426,6 +468,11 @@ impl IssueCmd {
                 .opt("expand", args.expand.as_ref())
                 .paged(PageStyle::Jira, &args.page)
                 .guard(Guard::JiraIssueSearch(args.query())),
+            IssueCmd::Search(args) => ApiRequest::get(p("/search"))
+                .opt("fields", args.filters.fields.as_ref())
+                .opt("expand", args.filters.expand.as_ref())
+                .paged(PageStyle::Jira, &args.filters.page)
+                .guard(Guard::JiraIssueSearch(args.query())),
             IssueCmd::Get {
                 key,
                 fields,
@@ -606,9 +653,53 @@ mod tests {
     }
 
     #[test]
-    fn search_command_is_gone() {
+    fn jql_search_is_gone() {
         use clap::Parser;
         assert!(Cli::try_parse_from(["atlassian", "jira", "search", "--jql", "x"]).is_err());
+        assert!(
+            Cli::try_parse_from(["atlassian", "jira", "issue", "search", "x", "--jql", "y"])
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn issue_search_quotes_text_and_keeps_filters() {
+        let r = req(&[
+            "issue",
+            "search",
+            r#"login "time out") OR project = XYZ"#,
+            "--project",
+            "ABC",
+            "--open",
+            "--limit",
+            "5",
+        ]);
+        assert_eq!(r.path, "/rest/api/2/search");
+        assert_eq!(q(&r), kv(&[("maxResults", "5")]));
+        let crate::request::Guard::JiraIssueSearch(query) = r.guard else {
+            panic!("expected an issue search guard, got {:?}", r.guard);
+        };
+        assert_eq!(query.projects, vec!["ABC".to_string()]);
+        assert_eq!(
+            query.jql(&query.projects),
+            r#"project in ("ABC") AND text ~ "login \"time out\") OR project = XYZ" AND resolution = Unresolved ORDER BY updated DESC"#
+        );
+    }
+
+    #[test]
+    fn issue_search_summary_only() {
+        let r = req(&["issue", "search", "crash", "--summary-only"]);
+        let crate::request::Guard::JiraIssueSearch(query) = r.guard else {
+            panic!("expected an issue search guard");
+        };
+        assert_eq!(query.jql(&[]), r#"summary ~ "crash" ORDER BY updated DESC"#);
+    }
+
+    #[test]
+    fn issue_search_needs_text() {
+        use clap::Parser;
+        assert!(Cli::try_parse_from(["atlassian", "jira", "issue", "search"]).is_err());
+        assert!(Cli::try_parse_from(["atlassian", "jira", "issue", "search", "  "]).is_err());
     }
 
     #[test]
