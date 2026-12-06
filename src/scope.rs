@@ -206,6 +206,41 @@ impl IssueQuery {
     }
 }
 
+/// A `confluence search` query, built from fixed filters rather than free
+/// CQL. The space clause is added by [`authorize`], so the query can never
+/// reach outside the allowed spaces.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ContentQuery {
+    pub spaces: Vec<String>,
+    /// Already-escaped CQL conditions, joined with AND.
+    pub clauses: Vec<String>,
+    /// `ORDER BY` clause, e.g. `lastmodified DESC`; empty for relevance.
+    pub order_by: String,
+}
+
+/// Quote a value as a CQL string literal.
+pub fn cql_string(value: &str) -> String {
+    format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
+impl ContentQuery {
+    /// The final CQL, limited to `spaces` when any are given.
+    pub fn cql(&self, spaces: &[String]) -> String {
+        let mut clauses = Vec::new();
+        if !spaces.is_empty() {
+            let list: Vec<String> = spaces.iter().map(|s| cql_string(s)).collect();
+            clauses.push(format!("space in ({})", list.join(", ")));
+        }
+        clauses.extend(self.clauses.iter().cloned());
+        let filter = clauses.join(" AND ");
+        if self.order_by.is_empty() {
+            filter
+        } else {
+            format!("{filter} ORDER BY {}", self.order_by)
+        }
+    }
+}
+
 /// What a command touches, so the scope can be checked.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum Guard {
@@ -232,6 +267,9 @@ pub enum Guard {
     ConfluenceSpaceList(Vec<String>),
     ConfluenceContentList(Option<String>),
     ConfluenceContent(String),
+    /// `confluence search`: limited to the allowed spaces, and results from
+    /// other spaces are dropped.
+    ConfluenceSearch(ContentQuery),
     BitbucketProject(String),
     BitbucketProjectList,
     BitbucketRepo {
@@ -251,6 +289,8 @@ pub enum PostFilter {
     JiraProjectKeys,
     /// Items with a Confluence space `key`.
     ConfluenceSpaceKeys,
+    /// Content items with `space.key`.
+    ContentSpaceKeys,
     /// Items with a Bitbucket project `key`.
     BitbucketProjectKeys,
     /// Items with `slug` and `project.key`.
@@ -495,6 +535,25 @@ async fn authorize_guard(
             }
             Ok(PostFilter::None)
         }
+        Guard::ConfluenceSearch(query) => {
+            let spaces = if restricted && query.spaces.is_empty() {
+                scope.confluence_spaces().to_vec()
+            } else {
+                for s in &query.spaces {
+                    scope.check_space(s)?;
+                }
+                query.spaces.clone()
+            };
+            if restricted && spaces.is_empty() {
+                return Err(denied("no Confluence spaces are allowed".into()));
+            }
+            req.query.insert(0, ("cql".into(), query.cql(&spaces)));
+            Ok(if restricted {
+                PostFilter::ContentSpaceKeys
+            } else {
+                PostFilter::None
+            })
+        }
         Guard::BitbucketProject(key) => {
             if scope.allows_bitbucket_project(key) {
                 Ok(PostFilter::None)
@@ -576,6 +635,9 @@ impl PostFilter {
             }
             PostFilter::ConfluenceSpaceKeys => {
                 str_at("/key").is_some_and(|k| scope.allows_confluence_space(k))
+            }
+            PostFilter::ContentSpaceKeys => {
+                str_at("/space/key").is_some_and(|k| scope.allows_confluence_space(k))
             }
             PostFilter::BitbucketProjectKeys => {
                 str_at("/key").is_some_and(|k| scope.allows_bitbucket_project(k))
@@ -708,6 +770,27 @@ mod tests {
     }
 
     #[test]
+    fn cql_quotes_values_and_scopes_spaces() {
+        let q = ContentQuery {
+            spaces: vec![],
+            clauses: vec![format!("text ~ {}", cql_string(r#"say "hi" \o/"#))],
+            order_by: String::new(),
+        };
+        assert_eq!(
+            q.cql(&["DEV".into(), "OPS".into()]),
+            r#"space in ("DEV", "OPS") AND text ~ "say \"hi\" \\o/""#
+        );
+        let ordered = ContentQuery {
+            order_by: "lastmodified DESC".into(),
+            ..q
+        };
+        assert_eq!(
+            ordered.cql(&[]),
+            r#"text ~ "say \"hi\" \\o/" ORDER BY lastmodified DESC"#
+        );
+    }
+
+    #[test]
     fn post_filters_drop_out_of_scope_items() {
         let s = scope();
         let page = json!({"issues": [{"key": "ABC-1"}, {"key": "XYZ-2"}, {"key": "OPS-3"}]});
@@ -730,6 +813,17 @@ mod tests {
                 {"slug": "api", "project": {"key": "PROJ"}},
                 {"slug": "site", "project": {"key": "WEB"}}
             ]))
+        );
+
+        let content = json!({"results": [
+            {"id": "1", "space": {"key": "DEV"}},
+            {"id": "2", "space": {"key": "HR"}},
+            {"id": "3"}
+        ]});
+        let out = PostFilter::ContentSpaceKeys.apply(Output::Json(content), &s);
+        assert_eq!(
+            out,
+            Output::Json(json!({"results": [{"id": "1", "space": {"key": "DEV"}}]}))
         );
 
         let projects = json!([{"key": "ABC"}, {"key": "HR"}]);

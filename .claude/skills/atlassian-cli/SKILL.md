@@ -1,6 +1,6 @@
 ---
 name: atlassian-cli
-description: Read data from Atlassian Data Center (self-hosted Jira, Jira Software, Confluence, Bitbucket) with the `atlassian` CLI. Use when asked to look up, list or summarise Jira issues, projects, boards, sprints or epics; Confluence pages, spaces, comments, attachments or page history; or Bitbucket projects, repositories, branches, commits, pull requests or file contents. Read-only: it cannot create or change anything.
+description: Read data from Atlassian Data Center (self-hosted Jira, Jira Software, Confluence, Bitbucket) with the `atlassian` CLI. Use when asked to look up, list or summarise Jira issues, projects, boards, sprints or epics; search Jira issues or Confluence content by text; Confluence pages, spaces, comments, attachments or page history; or Bitbucket projects, repositories, branches, commits, pull requests or file contents. Read-only: it cannot create or change anything.
 ---
 
 # Using the `atlassian` CLI
@@ -14,9 +14,9 @@ atlassian <product> <resource> <action> [args] [options]
 
 | Product | Covers | REST API |
 |---|---|---|
-| `jira` | issues (by key, or listed by project, assignee, status, type, dates), projects, fields | `/rest/api/2` |
+| `jira` | issues (by key, text search, or listed by project, assignee, status, type, dates), projects, fields | `/rest/api/2` |
 | `agile` | Jira Software boards, sprints, epics, backlog (alias `jira-software`) | `/rest/agile/1.0` |
-| `confluence` | spaces, pages/blog posts, page trees, comments, attachments, labels, history | `/rest/api` |
+| `confluence` | text search, spaces, pages/blog posts, page trees, comments, attachments, labels, history | `/rest/api` |
 | `bitbucket` | projects, repos, branches, tags, commits, pull requests, files, users | `/rest/api/latest` |
 
 **Full list of commands and options:** [reference.md](reference.md), generated
@@ -28,9 +28,16 @@ level.
 - **Read-only.** There are no create, update, delete, comment or transition
   commands. If asked to change something, say the CLI can't, and give the
   information needed to do it by hand. Never invent a command.
-- **No query languages.** There is no JQL or CQL search. Find Jira issues with
-  `jira issue list` and its filters, and Confluence pages by space, title or
-  page tree (`content list`, `children`, `descendants`).
+- **No query languages.** There is no JQL or CQL. Find Jira issues with
+  `jira issue list` and its filters, or by text with `jira issue search
+  "<text>"` (same filters). Find Confluence content by text with
+  `confluence search "<text>"` (`--space`, `--type`, `--title-only`), or by
+  space, title or page tree (`content list`, `children`, `descendants`).
+- **Text search matches words, not substrings.** Words match separately,
+  with stemming. For an exact phrase, put double quotes inside the argument:
+  `atlassian confluence search '"release checklist"'`. `*` and `?` are
+  wildcards. Search results don't include page bodies; fetch a page with
+  `content get <id> --expand body.storage` to read it.
 - **Stay in scope.** The CLI may only be allowed to read certain Jira
   projects, Confluence spaces and Bitbucket repositories. Commands outside
   them fail with `blocked by scope: ...`, which names what is allowed. Don't
@@ -71,11 +78,16 @@ level.
 | One issue in full, with history | `atlassian jira issue get ABC-123 --expand changelog,renderedFields` |
 | Issues updated in the last week in a project | `atlassian jira issue list --project ABC --updated-since 7d --fields summary,updated --all` |
 | Open bugs in a project, by status | `atlassian jira issue list --project ABC --type Bug --status "In Progress" --status "To Do" --fields summary,status --all` |
+| Issues mentioning some text | `atlassian jira issue search "login timeout" --project ABC --fields summary,status --limit 20` |
+| Open issues with a phrase in the summary | `atlassian jira issue search '"null pointer"' --summary-only --open --fields summary,status --all` |
 | Comments on an issue | `atlassian jira issue comments ABC-123 --all` |
 | What a project contains | `atlassian jira project get ABC` · `jira project components ABC` · `jira project versions ABC` |
 | Find a board, then its active sprint's issues | `atlassian agile board list --project ABC` → `atlassian agile board sprints <boardId> --state active` → `atlassian agile sprint issues <sprintId> --fields summary,status --all` |
 | A board's backlog | `atlassian agile board backlog <boardId> --all` |
 | Pages edited since a date in a space | `atlassian confluence content list --space DEV --type page --expand version --all --compact \| jq '[.[] \| select(.version.when >= "2026-10-19") \| {id, title, when: .version.when}]'` |
+| Pages about a topic | `atlassian confluence search "deployment runbook" --space DEV --type page --limit 10 --compact \| jq '.results[] \| {id, title}'` |
+| A page by part of its title | `atlassian confluence search runbook --title-only --space DEV` |
+| Recently changed pages mentioning something | `atlassian confluence search "postgres" --updated-since 14d --order-by updated --expand version` |
 | Read a page's content | `atlassian confluence content get <pageId> --expand body.storage,version` |
 | A page by title | `atlassian confluence content list --space DEV --title "Release checklist" --expand version` |
 | A page as it was at an earlier version | `atlassian confluence content get <pageId> --version 3 --status historical --expand body.storage,version`. Confluence only returns a past version with `--status historical`. For version numbers, see the current one with `atlassian confluence content get <pageId> --expand version` (`version.number`), or the previous one with `atlassian confluence content history <pageId> --expand previousVersion`. |
@@ -96,11 +108,11 @@ they print only the items as one array. Where the items are on a page:
 
 | Product | Page fields | Items in |
 |---|---|---|
-| Jira issue list | `startAt`, `maxResults`, `total` | `issues` |
+| Jira issue list, issue search | `startAt`, `maxResults`, `total` | `issues` |
 | Jira comments, worklogs | `startAt`, `maxResults`, `total` | `comments`, `worklogs` |
 | Jira dashboards | `startAt`, `maxResults`, `total` | `dashboards` |
 | Jira group members, agile | `startAt`, `maxResults`, `isLast` | `values` (agile issue lists: `issues`) |
-| Confluence | `start`, `limit`, `size`, `_links.next` | `results` |
+| Confluence (search too) | `start`, `limit`, `size`, `_links.next` | `results` |
 | Bitbucket | `start`, `limit`, `isLastPage`, `nextPageStart` | `values` |
 
 Some endpoints return a plain array, e.g. `jira project list`,

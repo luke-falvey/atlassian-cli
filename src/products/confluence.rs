@@ -4,7 +4,9 @@ use anyhow::Result;
 use clap::{Subcommand, ValueEnum};
 
 use super::RawArgs;
+use super::jira::{parse_period, parse_search_text};
 use crate::request::{ApiRequest, Guard, PageArgs, PageStyle, seg};
+use crate::scope::{ContentQuery, cql_string};
 
 const API: &str = "/rest/api";
 
@@ -16,6 +18,14 @@ pub enum ConfluenceCommand {
     /// Pages, blog posts, comments and attachments.
     #[command(subcommand)]
     Content(ContentCmd),
+    /// Find pages, blog posts, comments and attachments whose text matches.
+    ///
+    /// Searches titles, bodies and labels (or only titles with
+    /// `--title-only`). Words are matched separately, with stemming; put a
+    /// phrase in double quotes inside the argument (`'"exact phrase"'`), and
+    /// use `*` or `?` as wildcards. Results are content objects with their
+    /// `space`, as `content get` returns them.
+    Search(SearchArgs),
     /// Users.
     #[command(subcommand)]
     User(UserCmd),
@@ -41,6 +51,83 @@ impl ContentType {
             ContentType::Blogpost => "blogpost",
             ContentType::Comment => "comment",
             ContentType::Attachment => "attachment",
+        }
+    }
+}
+
+/// `confluence search`: a text match with fixed filters. There is no
+/// free-form CQL: the CLI builds the query itself, which keeps it inside the
+/// allowed spaces.
+#[derive(Debug, Clone, clap::Args)]
+pub struct SearchArgs {
+    /// Text to search for, e.g. `release checklist`.
+    #[arg(value_parser = parse_search_text)]
+    pub text: String,
+    /// Match titles only, not page bodies and labels.
+    #[arg(long)]
+    pub title_only: bool,
+    /// Only content in this space key, e.g. `DEV`. Repeat for several.
+    #[arg(long = "space", value_name = "KEY")]
+    pub spaces: Vec<String>,
+    /// Only content of this type. Repeat for several.
+    #[arg(long = "type", value_enum)]
+    pub types: Vec<ContentType>,
+    /// Only content changed within this period: a number and `m`, `h`, `d`
+    /// or `w`, e.g. `7d`.
+    #[arg(long, value_name = "PERIOD", value_parser = parse_period)]
+    pub updated_since: Option<String>,
+    /// Sort order: best match first (`relevance`), newest first (`updated`,
+    /// `created`), or by `title`.
+    #[arg(long, value_enum, default_value = "relevance")]
+    pub order_by: SearchOrder,
+    /// Comma-separated properties to expand, e.g. `body.storage,version`.
+    /// `space` is always included.
+    #[arg(long)]
+    pub expand: Option<String>,
+    #[command(flatten)]
+    pub page: PageArgs,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum SearchOrder {
+    Relevance,
+    Updated,
+    Created,
+    Title,
+}
+
+impl SearchArgs {
+    /// The query, minus the space clause, which the scope check adds.
+    pub fn query(&self) -> ContentQuery {
+        let field = if self.title_only { "title" } else { "text" };
+        let mut clauses = vec![format!("{field} ~ {}", cql_string(&self.text))];
+        if !self.types.is_empty() {
+            let types: Vec<&str> = self.types.iter().map(|t| t.as_str()).collect();
+            clauses.push(format!("type in ({})", types.join(", ")));
+        }
+        if let Some(period) = &self.updated_since {
+            clauses.push(format!("lastmodified >= now(\"-{period}\")"));
+        }
+        let order_by = match self.order_by {
+            SearchOrder::Relevance => "",
+            SearchOrder::Updated => "lastmodified DESC",
+            SearchOrder::Created => "created DESC",
+            SearchOrder::Title => "title ASC",
+        };
+        ContentQuery {
+            spaces: self.spaces.clone(),
+            clauses,
+            order_by: order_by.into(),
+        }
+    }
+
+    /// `--expand` with `space` added, so results show (and can be checked
+    /// against) their space.
+    fn expand(&self) -> String {
+        match &self.expand {
+            Some(e) if e.split(',').any(|p| p.trim() == "space") => e.clone(),
+            Some(e) if !e.trim().is_empty() => format!("{e},space"),
+            _ => "space".into(),
         }
     }
 }
@@ -259,6 +346,9 @@ impl ConfluenceCommand {
                 }
             },
             ConfluenceCommand::Content(cmd) => cmd.to_request(),
+            ConfluenceCommand::Search(args) => ApiRequest::get(p("/content/search"))
+                .param("expand", args.expand())
+                .paged(C, &args.page),
             ConfluenceCommand::User(cmd) => match cmd {
                 UserCmd::Current => ApiRequest::get(p("/user/current")),
                 UserCmd::Get { username, key } => ApiRequest::get(p("/user"))
@@ -295,6 +385,7 @@ impl ConfluenceCommand {
                 | ContentCmd::Labels { id, .. }
                 | ContentCmd::History { id, .. } => Guard::ConfluenceContent(id.clone()),
             },
+            ConfluenceCommand::Search(args) => Guard::ConfluenceSearch(args.query()),
             ConfluenceCommand::User(UserCmd::Current) => Guard::Open,
             // Looking up other users and groups spans the whole instance.
             ConfluenceCommand::User(_) | ConfluenceCommand::Group(_) => Guard::Instance,
@@ -469,8 +560,82 @@ mod tests {
     }
 
     #[test]
-    fn search_command_is_gone() {
+    fn cql_search_is_gone() {
         assert!(Cli::try_parse_from(["atlassian", "confluence", "search", "--cql", "x"]).is_err());
+    }
+
+    fn search_query(args: &[&str]) -> (ApiRequest, crate::scope::ContentQuery) {
+        let mut argv = vec!["search"];
+        argv.extend_from_slice(args);
+        let r = req(&argv);
+        let crate::request::Guard::ConfluenceSearch(query) = r.guard.clone() else {
+            panic!("expected a search guard, got {:?}", r.guard);
+        };
+        (r, query)
+    }
+
+    #[test]
+    fn search_builds_a_fixed_query() {
+        let (r, query) = search_query(&[
+            "release \"notes\" OR space = HR",
+            "--space",
+            "DEV",
+            "--type",
+            "page",
+            "--type",
+            "blogpost",
+            "--updated-since",
+            "2w",
+            "--order-by",
+            "updated",
+            "--limit",
+            "10",
+        ]);
+        assert_eq!(r.path, "/rest/api/content/search");
+        // The CQL itself is added by the scope check, which knows the spaces.
+        assert_eq!(
+            r.first_query(),
+            vec![
+                ("expand".into(), "space".into()),
+                ("limit".into(), "10".into())
+            ]
+        );
+        assert_eq!(query.spaces, vec!["DEV".to_string()]);
+        assert_eq!(
+            query.cql(&query.spaces),
+            r#"space in ("DEV") AND text ~ "release \"notes\" OR space = HR" AND type in (page, blogpost) AND lastmodified >= now("-2w") ORDER BY lastmodified DESC"#
+        );
+    }
+
+    #[test]
+    fn search_title_only_by_relevance() {
+        let (_, query) = search_query(&["runbook", "--title-only"]);
+        assert_eq!(query.cql(&[]), r#"title ~ "runbook""#);
+    }
+
+    #[test]
+    fn search_always_expands_space() {
+        let (r, _) = search_query(&["x", "--expand", "body.storage,version"]);
+        assert_eq!(
+            r.query,
+            vec![("expand".into(), "body.storage,version,space".into())]
+        );
+        let (r, _) = search_query(&["x", "--expand", "space,version"]);
+        assert_eq!(r.query, vec![("expand".into(), "space,version".into())]);
+    }
+
+    #[test]
+    fn search_rejects_bad_values() {
+        for args in [
+            vec!["search"],
+            vec!["search", " "],
+            vec!["search", "x", "--updated-since", "7 days"],
+            vec!["search", "x", "--type", "space"],
+        ] {
+            let mut argv = vec!["atlassian", "confluence"];
+            argv.extend(args.iter().copied());
+            assert!(Cli::try_parse_from(&argv).is_err(), "{argv:?}");
+        }
     }
 
     #[test]

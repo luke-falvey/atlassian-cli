@@ -52,6 +52,29 @@ List issues, filtered by project, people, status, type and dates
 | `--limit <LIMIT>` | Maximum number of results per page |
 | `--all` | Follow pagination and print every result as one JSON array |
 
+### `atlassian jira issue search`
+
+Find issues whose text matches, with the same filters as `list`
+
+| Argument / option | Description |
+|---|---|
+| `<TEXT>` | Text to search for, e.g. `login timeout` |
+| `--summary-only` | Match the summary only, not the description, comments and other text fields |
+| `--project <KEY>` | Only issues in this project key, e.g. `ABC`. Repeat for several (repeatable) |
+| `--assignee <USER>` | Only issues assigned to this username, or `me` |
+| `--reporter <USER>` | Only issues reported by this username, or `me` |
+| `--status <STATUS>` | Only issues with this status, e.g. `In Progress`. Repeat for several (repeatable) |
+| `--type <TYPE>` | Only issues of this type, e.g. `Bug`. Repeat for several (repeatable) |
+| `--open` | Only unresolved issues |
+| `--updated-since <PERIOD>` | Only issues updated within this period: a number and `m`, `h`, `d` or `w`, e.g. `7d` |
+| `--created-since <PERIOD>` | Only issues created within this period, e.g. `30d` |
+| `--order-by <ORDER_BY>` | Sort order (newest or highest first, except `key`) (default: `updated`; one of `updated`, `created`, `priority`, `key`) |
+| `--fields <FIELDS>` | Comma-separated fields to return, e.g. `summary,status,assignee` |
+| `--expand <EXPAND>` | Comma-separated entities to expand, e.g. `changelog` |
+| `--start <START>` | Index of the first result to return |
+| `--limit <LIMIT>` | Maximum number of results per page |
+| `--all` | Follow pagination and print every result as one JSON array |
+
 ### `atlassian jira issue get`
 
 Get an issue by key or id
@@ -584,6 +607,23 @@ History (creator, versions, contributors)
 |---|---|
 | `<ID>` | Content id (the `pageId` in a page's URL) |
 | `--expand <EXPAND>` | Comma-separated properties to expand, e.g. `contributors.publishers.users,previousVersion,nextVersion` |
+
+### `atlassian confluence search`
+
+Find pages, blog posts, comments and attachments whose text matches
+
+| Argument / option | Description |
+|---|---|
+| `<TEXT>` | Text to search for, e.g. `release checklist` |
+| `--title-only` | Match titles only, not page bodies and labels |
+| `--space <KEY>` | Only content in this space key, e.g. `DEV`. Repeat for several (repeatable) |
+| `--type <TYPES>` | Only content of this type. Repeat for several (one of `page`, `blogpost`, `comment`, `attachment`; repeatable) |
+| `--updated-since <PERIOD>` | Only content changed within this period: a number and `m`, `h`, `d` or `w`, e.g. `7d` |
+| `--order-by <ORDER_BY>` | Sort order: best match first (`relevance`), newest first (`updated`, `created`), or by `title` (default: `relevance`; one of `relevance`, `updated`, `created`, `title`) |
+| `--expand <EXPAND>` | Comma-separated properties to expand, e.g. `body.storage,version`. `space` is always included |
+| `--start <START>` | Index of the first result to return |
+| `--limit <LIMIT>` | Maximum number of results per page |
+| `--all` | Follow pagination and print every result as one JSON array |
 
 ### `atlassian confluence user current`
 
