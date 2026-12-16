@@ -88,10 +88,101 @@ const COMMANDS: &[&[&str]] = &[
     &["jira", "raw", "/rest/api/2/serverInfo"],
 ];
 
+/// Every jira write command. The 9.12 reference only has GET operations, so
+/// these run against the 10.0 spec only.
+const WRITE_COMMANDS: &[&[&str]] = &[
+    &[
+        "jira",
+        "issue",
+        "create",
+        "--project",
+        "ABC",
+        "--type",
+        "Bug",
+        "--summary",
+        "It broke",
+        "--description",
+        "Steps...",
+        "--label",
+        "x",
+        "--field",
+        "customfield_10010:=5",
+    ],
+    &[
+        "jira",
+        "issue",
+        "update",
+        "ABC-1",
+        "--summary",
+        "New",
+        "--add-label",
+        "y",
+    ],
+    &["jira", "issue", "delete", "ABC-1", "--delete-subtasks"],
+    &["jira", "issue", "assign", "ABC-1", "alice"],
+    &["jira", "issue", "assign", "ABC-1", "none"],
+    &[
+        "jira",
+        "issue",
+        "transition",
+        "ABC-1",
+        "31",
+        "--comment",
+        "done",
+        "--resolution",
+        "Done",
+    ],
+    &["jira", "issue", "add-comment", "ABC-1", "Looks good"],
+    &["jira", "issue", "edit-comment", "ABC-1", "10000", "Edited"],
+    &["jira", "issue", "delete-comment", "ABC-1", "10000"],
+    &[
+        "jira",
+        "issue",
+        "add-worklog",
+        "ABC-1",
+        "--time-spent",
+        "1h",
+        "--comment",
+        "review",
+    ],
+    &["jira", "issue", "add-watcher", "ABC-1", "alice"],
+    &["jira", "issue", "remove-watcher", "ABC-1", "alice"],
+    &[
+        "jira",
+        "issue",
+        "link",
+        "--type",
+        "Blocks",
+        "--inward",
+        "ABC-1",
+        "--outward",
+        "ABC-2",
+    ],
+    &[
+        "jira",
+        "issue",
+        "add-remote-link",
+        "ABC-1",
+        "https://example.com",
+        "--title",
+        "Example",
+    ],
+    &[
+        "jira",
+        "raw",
+        "-X",
+        "POST",
+        "/rest/api/2/issue/ABC-1/comment",
+        "--data",
+        r#"{"body": "hi"}"#,
+    ],
+];
+
 /// Jira Software DC 10.0.0 (official OpenAPI file).
 #[tokio::test]
 async fn jira_commands_match_10_0_spec() {
     support::check_commands_against_spec("jira.json", COMMANDS).await;
+    support::check_commands_against_spec("jira.json", WRITE_COMMANDS).await;
 }
 
 /// Jira 9.12.0, converted from the HTML REST reference.

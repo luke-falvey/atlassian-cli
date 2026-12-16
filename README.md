@@ -1,7 +1,7 @@
 # atlassian-cli
 
-A read-only command line client for Atlassian **Data Center** products, written
-in Rust with [clap](https://docs.rs/clap) and [reqwest](https://docs.rs/reqwest).
+A command line client for Atlassian **Data Center** products, written in Rust
+with [clap](https://docs.rs/clap) and [reqwest](https://docs.rs/reqwest).
 
 ```
 atlassian <product> <resource> <action> [args]
@@ -14,8 +14,12 @@ atlassian <product> <resource> <action> [args]
 | Confluence   | `confluence` | `/rest/api`         |
 | Bitbucket    | `bitbucket`  | `/rest/api/latest`  |
 
-This first version only **reads**. The HTTP client has no method other than
-`GET`, and a test checks that no other method is ever sent.
+Every product can be read, and written to: create and update Jira issues,
+comment, transition, manage sprints, edit Confluence pages, open and merge
+Bitbucket pull requests, and more. **Writes are off until you turn them on**
+with `read_only = false` in the config file (see
+[Allowing writes](#allowing-writes-read_only)); until then the CLI only sends
+`GET` requests, as earlier versions did.
 
 ## Install
 
@@ -25,7 +29,7 @@ are builds for `linux-amd64`, `linux-arm64`, `macos-amd64` (Intel) and
 `macos-arm64` (Apple Silicon):
 
 ```sh
-version=v0.3.0 platform=linux-amd64
+version=v0.4.0 platform=linux-amd64
 base=https://github.com/luke-falvey/atlassian-cli/releases/download/$version
 curl -fLO "$base/atlassian-$version-$platform.tar.gz"
 curl -fLO "$base/atlassian-$version-$platform.tar.gz.sha256"
@@ -54,6 +58,9 @@ product:
 username = "alice"
 password = "my-password"
 
+# Write commands are refused unless this is false (default: true).
+read_only = false
+
 [jira]          # also used by `agile` (Jira Software)
 base_url = "https://jira.example.com"
 
@@ -61,6 +68,8 @@ base_url = "https://jira.example.com"
 base_url = "https://wiki.example.com/confluence"   # include any context path
 username = "svc-confluence"                        # optional per-product override
 password = "other-password"
+
+read_only = true                                   # optional per-product override
 
 [bitbucket]
 base_url = "https://bitbucket.example.com"
@@ -88,8 +97,33 @@ Flags override the file for one run:
 | `--config <PATH>` | the file location (default `~/.atlassian.toml`) |
 | `--base-url <URL>` | the section's `base_url` |
 | `--ca-cert <PATH>` | the section's `ca_cert` |
+| `--read-only` (or `ATLASSIAN_READ_ONLY=1`) | refuses writes for this run, whatever `read_only` says |
 
-### Limiting what the CLI can read (`scope`)
+### Allowing writes (`read_only`)
+
+Commands marked **[write]** in `--help` create, change or delete data. They
+are refused unless the config file allows them:
+
+| Setting | Effect |
+|---|---|
+| no `read_only` anywhere | writes refused (the default, so upgrading never turns writes on) |
+| `read_only = false` at the top | writes allowed for every product |
+| `read_only = true` / `false` in `[jira]`, `[confluence]` or `[bitbucket]` | overrides the top-level value for that product (`[jira]` also covers `agile`) |
+| `--read-only` or `ATLASSIAN_READ_ONLY=1` | writes refused for this run |
+
+- **Checked first.** A refused write fails with `read-only: ...` before
+  anything is sent, and is recorded in the request log as `denied`.
+- **Only the file turns writes on.** There is deliberately no flag or
+  environment variable that allows writes, so an agent that can only run the
+  CLI can't enable them.
+- **`raw` too:** `raw -X POST|PUT|DELETE` is a write like any other.
+- **Scope still applies.** A write must also be inside the product's
+  `scope` (below): you can't comment on an issue in a project you can't read.
+
+A useful setup for an agent is one config file with writes on only where it
+needs them, e.g. `read_only = true` at the top and `read_only = false` in
+`[jira]`, plus a `[jira.scope]`.
+### Limiting what the CLI can reach (`scope`)
 
 Give a product a `scope` table to limit it to the projects, spaces or
 repositories a task needs. This matters most when an LLM agent drives the CLI.
@@ -116,8 +150,10 @@ allow_raw = true                   # optional: allow `raw` (default false)
 
 For a product with a scope:
 
-- **Direct reads are checked before anything is sent.** This covers issue
-  keys, project keys, space keys and `PROJECT/repo` arguments.
+- **Direct reads and writes are checked before anything is sent.** This
+  covers issue keys, project keys, space keys and `PROJECT/repo` arguments.
+  A write that touches several things (linking two issues, moving issues
+  into a sprint, a page and its parent) needs all of them to be allowed.
 - **Ids that don't show their project are looked up first:**
   - A Confluence page id: its space is fetched and checked.
   - A board: the projects it shows must all be allowed.
@@ -147,7 +183,7 @@ projects, and don't let the agent edit `~/.atlassian.toml` or pass `--config`.
 
 Every request is appended as one JSON line to
 `~/.local/state/atlassian/requests.log`. Each line records:
-- time, product, URL with its query, HTTP status and item count
+- time, product, HTTP method, URL with its query, HTTP status and item count
 - for refused commands: the command line and the reason
 
 Credentials are never logged.
@@ -177,6 +213,40 @@ atlassian bitbucket file content PROJ my-repo README.md --at refs/heads/main
 # Any GET endpoint that has no command yet:
 atlassian jira raw /rest/api/2/application-properties -q key=jira.title
 ```
+
+Writes (with `read_only = false`):
+
+```sh
+atlassian jira issue create --project ABC --type Bug --summary "Login times out" --label auth
+atlassian jira issue update ABC-123 --add-label urgent --field customfield_10010:=8
+atlassian jira issue transition ABC-123 "In Progress" --comment "Picking this up"
+atlassian jira issue add-comment ABC-123 "Fixed in build 42."
+atlassian agile sprint create --board 42 --name "Sprint 12" --goal "Ship login"
+atlassian agile sprint move-issues 1001 ABC-123 ABC-124
+atlassian confluence content create --space DEV --title "Release 1.2" --parent 123456 --body-file notes.html
+atlassian confluence content update 123456 --body '<p>New text</p>' --message "Refresh"
+atlassian bitbucket pull-request create PROJ my-repo --from feature/login --title "Add login" --reviewer bob
+atlassian bitbucket pull-request merge PROJ my-repo 42
+
+# Any endpoint, with a JSON body inline, from a file (@body.json) or stdin (-):
+atlassian jira raw -X PUT /rest/api/2/issue/ABC-123 --data '{"fields": {"summary": "New"}}'
+```
+
+### Write commands
+
+- **Jira fields:** `--field name=text` sets a string, `--field name:=json`
+  any other JSON value. `--data` gives a starting request body (inline,
+  `@FILE` or `-` for stdin); the other options are applied on top.
+- **Lookups done for you:** `jira issue transition` accepts a transition's
+  name, its target status or its id; `confluence content update` fetches and
+  increments the page version (and keeps the body on a title-only change);
+  `bitbucket pull-request merge|decline|reopen|update` send the pull
+  request's current version; `pull-request create` targets the default
+  branch unless `--to` is given. These lookups are `GET`s, logged like any
+  other request.
+- **Output:** the server's response, usually the created or changed object.
+  When the server sends no body (often `204 No Content`), the CLI prints
+  `{"status": 204}`.
 
 Use `--help` at any level (`atlassian bitbucket --help`,
 `atlassian jira issue --help`) to see the resources, actions and options.
@@ -212,16 +282,17 @@ page and prints the items as one JSON array.
 
 | Product | Resources |
 |---------|-----------|
-| `jira` | `server-info`, `myself`, `issue` (list, search, get, comments, worklogs, transitions, watchers, votes, remote-links), `project` (list, get, components, versions, statuses, roles), `user` (get, search), `group` (members, search), `field`, `issue-type`, `issue-link-type`, `priority`, `status`, `resolution`, `filter` (get, favourite), `dashboard`, `raw` |
-| `agile` | `board` (list, get, configuration, sprints, issues, backlog, epics), `sprint` (get, issues), `epic` (get, issues), `raw` |
-| `confluence` | `space` (list, get, content), `content` (list, get, children, descendants, attachments, comments, labels, history), `search`, `user` (current, get), `group` (list, members), `raw` |
-| `bitbucket` | `application-properties`, `project`, `repo`, `branch` (list, default), `tag`, `commit` (list, get, changes), `pull-request` (list, get, activities, changes, commits), `file` (list, browse, content), `user`, `group`, `raw` |
+| `jira` | `server-info`, `myself`, `issue` (list, search, get, comments, worklogs, transitions, watchers, votes, remote-links; **write:** create, update, delete, assign, transition, add-comment, edit-comment, delete-comment, add-worklog, add-watcher, remove-watcher, link, add-remote-link), `project` (list, get, components, versions, statuses, roles), `user` (get, search), `group` (members, search), `field`, `issue-type`, `issue-link-type`, `priority`, `status`, `resolution`, `filter` (get, favourite), `dashboard`, `raw` |
+| `agile` | `board` (list, get, configuration, sprints, issues, backlog, epics), `sprint` (get, issues; **write:** create, update, delete, move-issues), `epic` (get, issues; **write:** move-issues, remove-issues), `backlog` (**write:** move), `raw` |
+| `confluence` | `space` (list, get, content), `content` (list, get, children, descendants, attachments, comments, labels, history; **write:** create, update, delete, add-comment, add-label, remove-label), `search`, `user` (current, get), `group` (list, members), `raw` |
+| `bitbucket` | `application-properties`, `project`, `repo`, `branch` (list, default; **write:** create, delete), `tag` (list; **write:** create), `commit` (list, get, changes), `pull-request` (list, get, activities, changes, commits; **write:** create, update, comment, approve, unapprove, merge, decline, reopen), `file` (list, browse, content), `user`, `group`, `raw` (any method) |
 
 ## Using with Claude and other LLM agents
 
 The repo ships an [Agent Skill](.claude/skills/atlassian-cli/SKILL.md) that
 teaches an agent how to use `atlassian`:
-- when to use it, and that it can only read
+- when to use it, and how to handle writes (only when asked, and stop on a
+  `read-only` error)
 - config setup
 - example tasks with their commands
 - output shapes
@@ -293,14 +364,18 @@ same builds without publishing, as does a manual run with no tag.
 |-------|------|
 | `src/**` unit tests | Credentials parsing, URL and query building for every command, pagination logic, error messages. |
 | `tests/mock_harness.rs` | Tests the OpenAPI mock server itself against small fixture specs in `tests/fixtures/`. |
-| `tests/cli.rs` | Runs the real binary against hand-built wiremock servers: auth, the config file, `--all` for each paging style, `raw`, text output, errors, and that only `GET` is ever sent. |
-| `tests/{jira,agile,confluence,bitbucket}.rs` | Runs every command against a mock server built from the product's OpenAPI spec in `specs/`. |
+| `tests/cli.rs` | Runs the real binary against hand-built wiremock servers: auth, the config file, `--all` for each paging style, `raw`, text output, errors, and that reads only ever send `GET`. |
+| `tests/write.rs` | Write commands end to end: refused by default and with `--read-only` (nothing sent), the per-product `read_only` override, scope checks on writes, request bodies, and the lookups (transition names, page versions, pull request versions, default branch). |
+| `tests/{jira,agile,confluence,bitbucket}.rs` | Runs every command, reads and writes, against a mock server built from the product's OpenAPI spec in `specs/`. |
 
 The mock server (`tests/support/mod.rs`) reads an OpenAPI 3 or Swagger 2 file
-and registers a route for every `GET` operation. Each route:
+and registers a route for every `GET`, `POST`, `PUT` and `DELETE` operation.
+Each route:
 
+- matches the method as well as the path
 - requires the test user's Basic auth header
 - requires the operation's mandatory query parameters
+- requires a JSON request body when the spec marks the body as required
 - answers with the spec's example, or a value generated from the response schema
 
 Missing or wrong credentials get `401`, and paths that aren't in the spec get
@@ -327,8 +402,8 @@ The specs are Jira 9.12.0 and 10.0, Confluence 10.2.15 and Bitbucket 10.2. See
 
 ## Possible next steps
 
-- Write commands (create issue, comment, approve pull request, ...), behind an
-  explicit flag.
+- More write commands: attachments, Jira versions and components, Confluence
+  page moves and restrictions, pull request tasks.
 - Personal access token (Bearer) auth, which every DC product now supports.
 - Named profiles for several servers of the same product.
 - Field selection or table output.

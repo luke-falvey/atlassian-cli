@@ -5,8 +5,12 @@ use clap::Subcommand;
 
 use clap::ValueEnum;
 
+use serde_json::{Map, Value, json};
+
 use super::{ListGet, RawArgs};
-use crate::request::{ApiRequest, Guard, PageArgs, PageStyle, seg};
+use crate::request::{
+    ApiRequest, Guard, PageArgs, PageStyle, Prepare, parse_field, read_json_object, seg,
+};
 use crate::scope::{IssueQuery, jql_string};
 
 const API: &str = "/rest/api/2";
@@ -53,7 +57,7 @@ pub enum JiraCommand {
     /// Dashboards.
     #[command(subcommand)]
     Dashboard(DashboardCmd),
-    /// GET any Jira REST path.
+    /// Call any Jira REST path (GET by default).
     Raw(RawArgs),
 }
 
@@ -111,6 +115,290 @@ pub enum IssueCmd {
         /// Issue key or id, e.g. `ABC-123`.
         key: String,
     },
+    /// [write] Create an issue. Prints the new issue's key and id.
+    Create(Box<IssueCreateArgs>),
+    /// [write] Change an issue's fields or labels.
+    Update(Box<IssueUpdateArgs>),
+    /// [write] Delete an issue.
+    Delete {
+        /// Issue key, e.g. `ABC-123`.
+        key: String,
+        /// Also delete its sub-tasks (required if it has any).
+        #[arg(long)]
+        delete_subtasks: bool,
+    },
+    /// [write] Assign an issue to a user, or unassign it with `none`.
+    Assign {
+        /// Issue key, e.g. `ABC-123`.
+        key: String,
+        /// Username (login name), `none` to unassign, or `-1` for the
+        /// project's default assignee.
+        user: String,
+    },
+    /// [write] Move an issue through its workflow, e.g. to `In Progress`.
+    Transition {
+        /// Issue key, e.g. `ABC-123`.
+        key: String,
+        /// Transition name, the status it leads to, or its id, as listed by
+        /// `jira issue transitions`. Case is ignored.
+        transition: String,
+        /// Add this comment with the transition.
+        #[arg(long)]
+        comment: Option<String>,
+        /// Set the resolution, e.g. `Done` or `Won't Do`.
+        #[arg(long)]
+        resolution: Option<String>,
+        /// Set a field on the transition screen: `name=text`, or
+        /// `name:=json` for other values. Repeat for several.
+        #[arg(long = "field", value_name = "NAME=VALUE", value_parser = parse_field)]
+        fields: Vec<(String, Value)>,
+    },
+    /// [write] Add a comment to an issue.
+    AddComment {
+        /// Issue key, e.g. `ABC-123`.
+        key: String,
+        /// Comment text, in Jira wiki markup.
+        text: String,
+    },
+    /// [write] Replace the text of a comment.
+    EditComment {
+        /// Issue key, e.g. `ABC-123`.
+        key: String,
+        /// Comment id, from `jira issue comments`.
+        id: String,
+        /// New comment text, in Jira wiki markup.
+        text: String,
+    },
+    /// [write] Delete a comment.
+    DeleteComment {
+        /// Issue key, e.g. `ABC-123`.
+        key: String,
+        /// Comment id, from `jira issue comments`.
+        id: String,
+    },
+    /// [write] Log work on an issue.
+    AddWorklog {
+        /// Issue key, e.g. `ABC-123`.
+        key: String,
+        /// Time spent, e.g. `1h 30m`, `2d` or `45m`.
+        #[arg(long)]
+        time_spent: String,
+        /// When the work started, e.g. `2026-01-31T09:00:00.000+0000`
+        /// (default: now).
+        #[arg(long)]
+        started: Option<String>,
+        /// Work description.
+        #[arg(long)]
+        comment: Option<String>,
+    },
+    /// [write] Add a user to an issue's watchers.
+    AddWatcher {
+        /// Issue key, e.g. `ABC-123`.
+        key: String,
+        /// Username (login name).
+        user: String,
+    },
+    /// [write] Remove a user from an issue's watchers.
+    RemoveWatcher {
+        /// Issue key, e.g. `ABC-123`.
+        key: String,
+        /// Username (login name).
+        user: String,
+    },
+    /// [write] Link two issues.
+    ///
+    /// `--inward` and `--outward` are Jira's `inwardIssue` and
+    /// `outwardIssue`; `jira issue-link-type list` shows each type's inward
+    /// and outward descriptions.
+    Link {
+        /// Link type name, e.g. `Blocks`, `Relates` or `Duplicate`.
+        #[arg(long = "type")]
+        link_type: String,
+        /// Issue key for Jira's `inwardIssue`.
+        #[arg(long)]
+        inward: String,
+        /// Issue key for Jira's `outwardIssue`.
+        #[arg(long)]
+        outward: String,
+        /// Add this comment to the inward issue.
+        #[arg(long)]
+        comment: Option<String>,
+    },
+    /// [write] Add a web link to an issue.
+    AddRemoteLink {
+        /// Issue key, e.g. `ABC-123`.
+        key: String,
+        /// The link's URL.
+        url: String,
+        /// The link's text (default: the URL).
+        #[arg(long)]
+        title: Option<String>,
+    },
+}
+
+/// `jira issue create`.
+#[derive(Debug, Clone, clap::Args)]
+pub struct IssueCreateArgs {
+    /// Project key, e.g. `ABC`.
+    #[arg(long, value_name = "KEY", value_parser = parse_project_key)]
+    pub project: String,
+    /// Issue type name, e.g. `Bug`, `Task` or `Sub-task`.
+    #[arg(long = "type", value_name = "TYPE")]
+    pub issue_type: String,
+    /// One-line summary.
+    #[arg(long)]
+    pub summary: String,
+    /// Description, in Jira wiki markup.
+    #[arg(long)]
+    pub description: Option<String>,
+    /// Assignee username.
+    #[arg(long, value_name = "USER")]
+    pub assignee: Option<String>,
+    /// Priority name, e.g. `High`.
+    #[arg(long)]
+    pub priority: Option<String>,
+    /// Label. Repeat for several.
+    #[arg(long = "label", value_name = "LABEL")]
+    pub labels: Vec<String>,
+    /// Component name. Repeat for several.
+    #[arg(long = "component", value_name = "NAME")]
+    pub components: Vec<String>,
+    /// Parent issue key, for a sub-task.
+    #[arg(long, value_name = "KEY")]
+    pub parent: Option<String>,
+    /// Any other field: `name=text`, or `name:=json` for other values, e.g.
+    /// `customfield_10010:=5` or `fixVersions:='[{"name":"1.0"}]'`. Repeat
+    /// for several.
+    #[arg(long = "field", value_name = "NAME=VALUE", value_parser = parse_field)]
+    pub fields: Vec<(String, Value)>,
+    /// Starting request body (`{"fields": {...}}`): inline JSON, `@FILE`, or
+    /// `-` for stdin. The other options are applied on top.
+    #[arg(long, value_name = "JSON")]
+    pub data: Option<String>,
+}
+
+/// `jira issue update`.
+#[derive(Debug, Clone, clap::Args)]
+pub struct IssueUpdateArgs {
+    /// Issue key, e.g. `ABC-123`.
+    pub key: String,
+    /// New summary.
+    #[arg(long)]
+    pub summary: Option<String>,
+    /// New description, in Jira wiki markup.
+    #[arg(long)]
+    pub description: Option<String>,
+    /// New priority name, e.g. `High`.
+    #[arg(long)]
+    pub priority: Option<String>,
+    /// Add a label. Repeat for several.
+    #[arg(long = "add-label", value_name = "LABEL")]
+    pub add_labels: Vec<String>,
+    /// Remove a label. Repeat for several.
+    #[arg(long = "remove-label", value_name = "LABEL")]
+    pub remove_labels: Vec<String>,
+    /// Set any other field: `name=text`, or `name:=json` for other values.
+    /// Repeat for several.
+    #[arg(long = "field", value_name = "NAME=VALUE", value_parser = parse_field)]
+    pub fields: Vec<(String, Value)>,
+    /// Starting request body (`{"fields": {...}, "update": {...}}`): inline
+    /// JSON, `@FILE`, or `-` for stdin. The other options are applied on top.
+    #[arg(long, value_name = "JSON")]
+    pub data: Option<String>,
+    /// Don't email watchers about the change (needs admin permission).
+    #[arg(long)]
+    pub no_notify: bool,
+}
+
+/// The object at `body[key]`, created if missing.
+fn object_at<'a>(
+    body: &'a mut Map<String, Value>,
+    key: &str,
+) -> Result<&'a mut Map<String, Value>> {
+    let v = body.entry(key).or_insert_with(|| json!({}));
+    v.as_object_mut()
+        .ok_or_else(|| anyhow::anyhow!("`{key}` in --data must be a JSON object"))
+}
+
+fn start_body(data: Option<&String>) -> Result<Map<String, Value>> {
+    match data {
+        Some(d) => read_json_object(d),
+        None => Ok(Map::new()),
+    }
+}
+
+impl IssueCreateArgs {
+    pub fn body(&self) -> Result<Value> {
+        let mut body = start_body(self.data.as_ref())?;
+        let fields = object_at(&mut body, "fields")?;
+        fields.insert("project".into(), json!({ "key": self.project }));
+        fields.insert("issuetype".into(), json!({ "name": self.issue_type }));
+        fields.insert("summary".into(), json!(self.summary));
+        if let Some(d) = &self.description {
+            fields.insert("description".into(), json!(d));
+        }
+        if let Some(a) = &self.assignee {
+            fields.insert("assignee".into(), json!({ "name": a }));
+        }
+        if let Some(p) = &self.priority {
+            fields.insert("priority".into(), json!({ "name": p }));
+        }
+        if !self.labels.is_empty() {
+            fields.insert("labels".into(), json!(self.labels));
+        }
+        if !self.components.is_empty() {
+            let list: Vec<Value> = self
+                .components
+                .iter()
+                .map(|c| json!({ "name": c }))
+                .collect();
+            fields.insert("components".into(), Value::Array(list));
+        }
+        if let Some(parent) = &self.parent {
+            fields.insert("parent".into(), json!({ "key": parent }));
+        }
+        for (name, value) in &self.fields {
+            fields.insert(name.clone(), value.clone());
+        }
+        Ok(Value::Object(body))
+    }
+}
+
+impl IssueUpdateArgs {
+    pub fn body(&self) -> Result<Value> {
+        let mut body = start_body(self.data.as_ref())?;
+        let mut set = Vec::new();
+        if let Some(s) = &self.summary {
+            set.push(("summary".to_string(), json!(s)));
+        }
+        if let Some(d) = &self.description {
+            set.push(("description".to_string(), json!(d)));
+        }
+        if let Some(p) = &self.priority {
+            set.push(("priority".to_string(), json!({ "name": p })));
+        }
+        set.extend(self.fields.iter().cloned());
+        if !set.is_empty() {
+            let fields = object_at(&mut body, "fields")?;
+            fields.extend(set);
+        }
+        if !self.add_labels.is_empty() || !self.remove_labels.is_empty() {
+            let update = object_at(&mut body, "update")?;
+            let ops = update.entry("labels").or_insert_with(|| json!([]));
+            let ops = ops
+                .as_array_mut()
+                .ok_or_else(|| anyhow::anyhow!("`update.labels` in --data must be an array"))?;
+            ops.extend(self.add_labels.iter().map(|l| json!({ "add": l })));
+            ops.extend(self.remove_labels.iter().map(|l| json!({ "remove": l })));
+        }
+        if body.is_empty() {
+            anyhow::bail!(
+                "nothing to change: pass --summary, --description, --priority, --add-label, \
+                 --remove-label, --field or --data"
+            );
+        }
+        Ok(Value::Object(body))
+    }
 }
 
 /// Fixed filters for `jira issue list`. There is no free-form JQL: the CLI
@@ -396,7 +684,7 @@ impl JiraCommand {
         Ok(match self {
             ServerInfo => ApiRequest::get(p("/serverInfo")),
             Myself => ApiRequest::get(p("/myself")),
-            Issue(cmd) => cmd.to_request(),
+            Issue(cmd) => cmd.to_request()?,
             Project(cmd) => cmd.to_request(),
             // Users, groups, filters and dashboards span the whole instance.
             User(_) | Group(_) | Filter(_) | Dashboard(_) => {
@@ -457,12 +745,18 @@ impl JiraCommand {
 }
 
 impl IssueCmd {
-    fn to_request(&self) -> ApiRequest {
+    fn to_request(&self) -> Result<ApiRequest> {
         let issue = |key: &str, rest: &str| {
             ApiRequest::get(p(&format!("/issue/{}{rest}", seg(key))))
                 .guard(Guard::JiraIssue(key.to_string()))
         };
-        match self {
+        // The same request with another method.
+        let write = |method: fn(String) -> ApiRequest, key: &str, rest: &str| {
+            method(p(&format!("/issue/{}{rest}", seg(key))))
+                .guard(Guard::JiraIssue(key.to_string()))
+        };
+        let issue_guard = |key: &str| Guard::JiraIssue(key.to_string());
+        Ok(match self {
             IssueCmd::List(args) => ApiRequest::get(p("/search"))
                 .opt("fields", args.fields.as_ref())
                 .opt("expand", args.expand.as_ref())
@@ -486,7 +780,121 @@ impl IssueCmd {
             IssueCmd::Watchers { key } => issue(key, "/watchers"),
             IssueCmd::Votes { key } => issue(key, "/votes"),
             IssueCmd::RemoteLinks { key } => issue(key, "/remotelink"),
-        }
+            IssueCmd::Create(args) => {
+                let mut guards = vec![Guard::JiraProject(args.project.clone())];
+                if let Some(parent) = &args.parent {
+                    guards.push(issue_guard(parent));
+                }
+                ApiRequest::post(p("/issue"))
+                    .json(args.body()?)
+                    .guard(Guard::All(guards))
+            }
+            IssueCmd::Update(args) => write(ApiRequest::put, &args.key, "")
+                .json(args.body()?)
+                .flag_value("notifyUsers", "false", args.no_notify),
+            IssueCmd::Delete {
+                key,
+                delete_subtasks,
+            } => write(ApiRequest::delete, key, "").flag("deleteSubtasks", *delete_subtasks),
+            IssueCmd::Assign { key, user } => {
+                let name = if user.eq_ignore_ascii_case("none") {
+                    Value::Null
+                } else {
+                    json!(user)
+                };
+                write(ApiRequest::put, key, "/assignee").json(json!({ "name": name }))
+            }
+            IssueCmd::Transition {
+                key,
+                transition,
+                comment,
+                resolution,
+                fields,
+            } => {
+                let mut body = Map::new();
+                let mut set: Map<String, Value> = fields.iter().cloned().collect();
+                if let Some(r) = resolution {
+                    set.insert("resolution".into(), json!({ "name": r }));
+                }
+                if !set.is_empty() {
+                    body.insert("fields".into(), Value::Object(set));
+                }
+                if let Some(c) = comment {
+                    body.insert(
+                        "update".into(),
+                        json!({ "comment": [{ "add": { "body": c } }] }),
+                    );
+                }
+                let numeric =
+                    !transition.is_empty() && transition.chars().all(|c| c.is_ascii_digit());
+                if numeric {
+                    body.insert("transition".into(), json!({ "id": transition }));
+                }
+                let req = write(ApiRequest::post, key, "/transitions").json(Value::Object(body));
+                if numeric {
+                    req
+                } else {
+                    req.prepare(Prepare::JiraTransition {
+                        issue: key.clone(),
+                        name: transition.clone(),
+                    })
+                }
+            }
+            IssueCmd::AddComment { key, text } => {
+                write(ApiRequest::post, key, "/comment").json(json!({ "body": text }))
+            }
+            IssueCmd::EditComment { key, id, text } => {
+                write(ApiRequest::put, key, &format!("/comment/{}", seg(id)))
+                    .json(json!({ "body": text }))
+            }
+            IssueCmd::DeleteComment { key, id } => {
+                write(ApiRequest::delete, key, &format!("/comment/{}", seg(id)))
+            }
+            IssueCmd::AddWorklog {
+                key,
+                time_spent,
+                started,
+                comment,
+            } => {
+                let mut body = json!({ "timeSpent": time_spent });
+                if let Some(s) = started {
+                    body["started"] = json!(s);
+                }
+                if let Some(c) = comment {
+                    body["comment"] = json!(c);
+                }
+                write(ApiRequest::post, key, "/worklog").json(body)
+            }
+            IssueCmd::AddWatcher { key, user } => {
+                write(ApiRequest::post, key, "/watchers").json(json!(user))
+            }
+            IssueCmd::RemoveWatcher { key, user } => {
+                write(ApiRequest::delete, key, "/watchers").param("username", user)
+            }
+            IssueCmd::Link {
+                link_type,
+                inward,
+                outward,
+                comment,
+            } => {
+                let mut body = json!({
+                    "type": { "name": link_type },
+                    "inwardIssue": { "key": inward },
+                    "outwardIssue": { "key": outward },
+                });
+                if let Some(c) = comment {
+                    body["comment"] = json!({ "body": c });
+                }
+                ApiRequest::post(p("/issueLink"))
+                    .json(body)
+                    .guard(Guard::All(vec![issue_guard(inward), issue_guard(outward)]))
+            }
+            IssueCmd::AddRemoteLink { key, url, title } => {
+                write(ApiRequest::post, key, "/remotelink").json(json!({
+                    "object": { "url": url, "title": title.as_deref().unwrap_or(url) }
+                }))
+            }
+        })
     }
 }
 

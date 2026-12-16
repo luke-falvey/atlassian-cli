@@ -5,7 +5,7 @@ mod support;
 
 use atlassian_cli::Output;
 use serde_json::json;
-use support::{SpecMock, TestConfig, fixture_path, run_cli};
+use support::{SpecMock, TestConfig, credentials_toml, fixture_path, run_cli};
 
 async fn sample() -> SpecMock {
     SpecMock::start(&fixture_path("openapi3-sample.json")).await
@@ -95,7 +95,29 @@ async fn no_content_responses() {
 }
 
 #[tokio::test]
-async fn unknown_paths_and_non_get_operations_are_404() {
+async fn write_operations_match_their_method() {
+    let mock = sample().await;
+    let config = TestConfig::with(&format!("read_only = false\n{}", credentials_toml()));
+    let out = run_cli(
+        &mock.uri(),
+        &config,
+        &["jira", "raw", "-X", "POST", "/rest/api/1/write-only"],
+    )
+    .await
+    .unwrap();
+    assert_eq!(out, Output::Json(json!({"status": 201})));
+    let err = run_cli(
+        &mock.uri(),
+        &config,
+        &["jira", "raw", "-X", "PUT", "/rest/api/1/write-only"],
+    )
+    .await
+    .unwrap_err();
+    assert!(err.to_string().contains("404"), "{err:#}");
+}
+
+#[tokio::test]
+async fn unknown_paths_and_get_on_write_only_paths_are_404() {
     let mock = sample().await;
     for path in [
         "/rest/api/1/nope",

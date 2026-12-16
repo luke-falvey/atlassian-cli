@@ -1,5 +1,5 @@
 //! Scope guardrails: limit which Jira projects, Confluence spaces and
-//! Bitbucket repositories the CLI may read.
+//! Bitbucket repositories the CLI may read or change.
 //!
 //! Every command carries a [`Guard`] saying what it touches. Before the
 //! request is sent, [`authorize`] checks the guard against the configured
@@ -277,6 +277,9 @@ pub enum Guard {
         repo: String,
     },
     BitbucketRepoList,
+    /// Several things at once, e.g. both issues of a link: each must be
+    /// allowed. Used by write commands, whose responses aren't filtered.
+    All(Vec<Guard>),
 }
 
 /// How to drop out-of-scope items from a list response.
@@ -584,6 +587,12 @@ async fn authorize_guard(
         } else {
             PostFilter::None
         }),
+        Guard::All(guards) => {
+            for g in guards {
+                Box::pin(authorize_guard(g, req, scope, client)).await?;
+            }
+            Ok(PostFilter::None)
+        }
     }
 }
 

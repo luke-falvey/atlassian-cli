@@ -5,6 +5,9 @@
 //! username = "alice"
 //! password = "secret"
 //!
+//! # Write commands are refused unless read_only is false (default: true).
+//! read_only = false
+//!
 //! [jira]          # also used by `agile` (Jira Software)
 //! base_url = "https://jira.example.com"
 //!
@@ -15,6 +18,7 @@
 //! base_url = "https://wiki.example.com/confluence"
 //! username = "svc-confluence"   # optional per-product override
 //! password = "other-secret"
+//! read_only = true              # optional per-product override
 //!
 //! [bitbucket]
 //! base_url = "https://bitbucket.example.com"
@@ -93,6 +97,9 @@ pub struct ProductConfig {
     pub username: Option<String>,
     pub password: Option<String>,
     pub ca_cert: Option<PathBuf>,
+    /// Refuse write commands for this product. Overrides the top-level
+    /// `read_only`.
+    pub read_only: Option<bool>,
     /// Limits on what this product may read, e.g. `[jira.scope]`.
     /// Absent: no limits.
     pub scope: Option<ProductScope>,
@@ -104,6 +111,9 @@ pub struct ProductConfig {
 pub struct Config {
     pub username: Option<String>,
     pub password: Option<String>,
+    /// Refuse write commands (default: true). A product section's own
+    /// `read_only` wins.
+    pub read_only: Option<bool>,
     #[serde(default)]
     pub jira: ProductConfig,
     #[serde(default)]
@@ -165,17 +175,19 @@ impl fmt::Debug for Config {
         let redact = |p: &Option<String>| p.as_ref().map(|_| "<redacted>");
         let section = |s: &ProductConfig| {
             format!(
-                "{{ base_url: {:?}, username: {:?}, password: {:?}, ca_cert: {:?}, scope: {:?} }}",
+                "{{ base_url: {:?}, username: {:?}, password: {:?}, ca_cert: {:?}, read_only: {:?}, scope: {:?} }}",
                 s.base_url,
                 s.username,
                 redact(&s.password),
                 s.ca_cert,
+                s.read_only,
                 s.scope
             )
         };
         f.debug_struct("Config")
             .field("username", &self.username)
             .field("password", &redact(&self.password))
+            .field("read_only", &self.read_only)
             .field("jira", &section(&self.jira))
             .field("confluence", &section(&self.confluence))
             .field("bitbucket", &section(&self.bitbucket))
@@ -209,6 +221,24 @@ pub struct Resolved {
     pub scope: Scope,
     /// Request log file, or `None` when logging is off.
     pub log: Option<PathBuf>,
+    /// Whether write commands are refused, and why.
+    pub read_only: ReadOnly,
+}
+
+/// Whether write commands are allowed, and where that was decided, for the
+/// error message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReadOnly {
+    /// Writes are allowed (`read_only = false`).
+    Off,
+    /// Writes are refused. The text says where that comes from.
+    On(String),
+}
+
+impl ReadOnly {
+    pub fn is_on(&self) -> bool {
+        matches!(self, ReadOnly::On(_))
+    }
 }
 
 impl Config {
@@ -306,7 +336,26 @@ impl Config {
                 None => Scope::unrestricted(),
             },
             log: self.log.file()?,
+            read_only: self.read_only(section, path),
         })
+    }
+
+    /// Whether `section` is read-only: its own `read_only`, then the top
+    /// level, then the default (on).
+    pub fn read_only(&self, section: Section, path: &Path) -> ReadOnly {
+        let name = section.name();
+        let file = path.display();
+        match (self.section(section).read_only, self.read_only) {
+            (Some(false), _) | (None, Some(false)) => ReadOnly::Off,
+            (Some(true), _) => ReadOnly::On(format!(
+                "`read_only = true` is set in the [{name}] section of {file}"
+            )),
+            (None, Some(true)) => ReadOnly::On(format!("`read_only = true` is set in {file}")),
+            // Writes are off until the user opts in.
+            (None, None) => ReadOnly::On(format!(
+                "{file} doesn't set `read_only`, and writes are off by default"
+            )),
+        }
     }
 }
 
@@ -357,6 +406,45 @@ ca_cert = "/etc/ca.pem"
 [bitbucket]
 base_url = "https://bitbucket.example.com"
 "#;
+
+    #[test]
+    fn read_only_defaults_on_and_section_wins() {
+        let r = resolve(FULL, Section::Jira).unwrap();
+        assert!(r.read_only.is_on());
+        let ReadOnly::On(why) = r.read_only else {
+            unreachable!()
+        };
+        assert!(why.contains("off by default"), "{why}");
+
+        let text = format!("read_only = false\n{FULL}");
+        assert_eq!(
+            resolve(&text, Section::Jira).unwrap().read_only,
+            ReadOnly::Off
+        );
+
+        let text = format!(
+            "read_only = false\n{}",
+            FULL.replace("ca_cert = \"/etc/ca.pem\"", "read_only = true")
+        );
+        assert_eq!(
+            resolve(&text, Section::Jira).unwrap().read_only,
+            ReadOnly::Off
+        );
+        let ReadOnly::On(why) = resolve(&text, Section::Confluence).unwrap().read_only else {
+            panic!("confluence should be read-only");
+        };
+        assert!(why.contains("[confluence]"), "{why}");
+
+        let text = format!(
+            "read_only = true\n{}",
+            FULL.replace("[bitbucket]\n", "[bitbucket]\nread_only = false\n")
+        );
+        assert_eq!(
+            resolve(&text, Section::Bitbucket).unwrap().read_only,
+            ReadOnly::Off
+        );
+        assert!(resolve(&text, Section::Jira).unwrap().read_only.is_on());
+    }
 
     #[test]
     fn top_level_credentials_apply_to_every_section() {

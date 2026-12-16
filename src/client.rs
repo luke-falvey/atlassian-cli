@@ -1,5 +1,5 @@
-//! A GET-only HTTP client. There is deliberately no way to send any other
-//! HTTP method: this first version of the CLI is read-only.
+//! The HTTP client. Reads are `GET`s; writes (`POST`, `PUT`, `DELETE`) are
+//! only sent after `crate::execute` has checked that read-only mode is off.
 
 use std::path::Path;
 
@@ -9,7 +9,7 @@ use serde_json::Value;
 
 use crate::config::Credentials;
 use crate::log::RequestLog;
-use crate::request::{ApiRequest, PageStyle};
+use crate::request::{ApiRequest, Method, PageStyle};
 
 /// What a command printed: parsed JSON or plain text (e.g. raw file content).
 #[derive(Debug, Clone, PartialEq)]
@@ -84,9 +84,15 @@ impl Client {
         self
     }
 
-    fn record(&self, url: &str, status: Option<u16>, items: Option<usize>) -> Result<()> {
+    fn record(
+        &self,
+        method: Method,
+        url: &str,
+        status: Option<u16>,
+        items: Option<usize>,
+    ) -> Result<()> {
         match &self.log {
-            Some(log) => log.request(url, status, items),
+            Some(log) => log.request(method.as_str(), url, status, items),
             None => Ok(()),
         }
     }
@@ -94,26 +100,52 @@ impl Client {
     /// Run the request, following pagination when `--all` was given.
     pub async fn execute(&self, req: &ApiRequest) -> Result<Output> {
         match &req.paging {
-            Some(p) if p.all => self.get_all(req, p.style, p.limit).await,
-            _ => self.get(&req.path, &req.first_query()).await,
+            Some(p) if p.all && req.method == Method::Get => {
+                self.get_all(req, p.style, p.limit).await
+            }
+            _ => {
+                self.send(req.method, &req.path, &req.first_query(), req.body.as_ref())
+                    .await
+            }
         }
     }
 
     /// Send a single GET request.
     pub async fn get(&self, path: &str, query: &[(String, String)]) -> Result<Output> {
+        self.send(Method::Get, path, query, None).await
+    }
+
+    /// Send a single request, with `body` as JSON when given.
+    pub async fn send(
+        &self,
+        method: Method,
+        path: &str,
+        query: &[(String, String)],
+        body: Option<&Value>,
+    ) -> Result<Output> {
         let url = format!("{}{}", self.base_url, path);
-        let request = self
+        let http_method = match method {
+            Method::Get => reqwest::Method::GET,
+            Method::Post => reqwest::Method::POST,
+            Method::Put => reqwest::Method::PUT,
+            Method::Delete => reqwest::Method::DELETE,
+        };
+        let mut builder = self
             .http
-            .get(&url)
+            .request(http_method, &url)
             .basic_auth(&self.credentials.username, Some(&self.credentials.password))
-            .query(query)
+            .query(query);
+        if let Some(body) = body {
+            builder = builder.json(body);
+        }
+        let request = builder
             .build()
             .with_context(|| format!("invalid request to {url}"))?;
         let full_url = request.url().to_string();
         let resp = match self.http.execute(request).await {
             Ok(resp) => resp,
             Err(e) => {
-                self.record(&full_url, None, None)?;
+                self.record(method, &full_url, None, None)?;
                 return Err(e).with_context(|| format!("request to {url} failed"));
             }
         };
@@ -130,14 +162,17 @@ impl Client {
             .with_context(|| format!("could not read response from {url}"))?;
 
         if !status.is_success() {
-            self.record(&full_url, Some(status.as_u16()), None)?;
-            bail!("GET {path} returned {status}{}", error_detail(&body));
+            self.record(method, &full_url, Some(status.as_u16()), None)?;
+            bail!("{method} {path} returned {status}{}", error_detail(&body));
         }
-        let output = if body.is_empty() {
+        let output = if body.is_empty() && method.is_write() {
+            // Many writes answer 204 No Content: say what happened.
+            Output::Json(serde_json::json!({ "status": status.as_u16() }))
+        } else if body.is_empty() {
             Output::Json(Value::Null)
         } else if is_json {
             let v = serde_json::from_str(&body)
-                .with_context(|| format!("GET {path} returned invalid JSON"))?;
+                .with_context(|| format!("{method} {path} returned invalid JSON"))?;
             Output::Json(v)
         } else {
             Output::Text(body)
@@ -147,7 +182,7 @@ impl Client {
             Output::Json(v) => page_items(v).map(Vec::len),
             Output::Text(_) => None,
         };
-        self.record(&full_url, Some(status.as_u16()), items)?;
+        self.record(method, &full_url, Some(status.as_u16()), items)?;
         Ok(output)
     }
 

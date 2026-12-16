@@ -1,6 +1,8 @@
-//! A product-independent description of a single read-only REST call.
+//! A product-independent description of a single REST call.
 
+use anyhow::{Context, Result, bail};
 use clap::Args;
+use serde_json::{Map, Value};
 
 pub use crate::scope::Guard;
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
@@ -77,25 +79,116 @@ pub struct Paging {
     pub all: bool,
 }
 
-/// A GET request relative to the product's base URL.
+/// The HTTP method of a request. Everything but `GET` changes data on the
+/// server, and is refused in read-only mode.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, clap::ValueEnum)]
+#[value(rename_all = "UPPER")]
+pub enum Method {
+    #[default]
+    Get,
+    Post,
+    Put,
+    Delete,
+}
+
+impl Method {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Method::Get => "GET",
+            Method::Post => "POST",
+            Method::Put => "PUT",
+            Method::Delete => "DELETE",
+        }
+    }
+
+    /// Whether the method changes data on the server.
+    pub fn is_write(self) -> bool {
+        self != Method::Get
+    }
+}
+
+impl std::fmt::Display for Method {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// A lookup to run just before a write is sent, to fill in what the server
+/// insists on but the user shouldn't have to know (see `crate::prepare`).
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Prepare {
+    /// Jira: turn a transition name into its id (`/transition/id` in the body).
+    JiraTransition { issue: String, name: String },
+    /// Confluence: set the next version number, and keep the current title
+    /// and type unless the body sets them.
+    ConfluenceUpdate { id: String },
+    /// Confluence: set the comment's container type and space.
+    ConfluenceComment { container: String },
+    /// Bitbucket: add the pull request's current `version` as a query
+    /// parameter (merge, decline, reopen). The path is the pull request's.
+    BitbucketVersionQuery { pull_request: String },
+    /// Bitbucket: fill the update body with the pull request's current
+    /// version, title, description, reviewers and target branch.
+    BitbucketPrUpdate { pull_request: String },
+    /// Bitbucket: target the repository's default branch (`/toRef/id`).
+    BitbucketDefaultBranch { repo: String },
+}
+
+/// A request relative to the product's base URL.
+#[derive(Debug, Clone, PartialEq)]
 pub struct ApiRequest {
+    pub method: Method,
     /// Absolute path below the base URL, e.g. `/rest/api/2/myself`.
     pub path: String,
     pub query: Vec<(String, String)>,
     pub paging: Option<Paging>,
     /// What the request touches, checked against the configured scope.
     pub guard: Guard,
+    /// JSON request body.
+    pub body: Option<Value>,
+    /// Lookup to run before sending.
+    pub prepare: Option<Prepare>,
 }
 
 impl ApiRequest {
-    pub fn get(path: impl Into<String>) -> Self {
+    pub fn new(method: Method, path: impl Into<String>) -> Self {
         Self {
+            method,
             path: path.into(),
             query: Vec::new(),
             paging: None,
             guard: Guard::Open,
+            body: None,
+            prepare: None,
         }
+    }
+
+    pub fn get(path: impl Into<String>) -> Self {
+        Self::new(Method::Get, path)
+    }
+
+    pub fn post(path: impl Into<String>) -> Self {
+        Self::new(Method::Post, path)
+    }
+
+    pub fn put(path: impl Into<String>) -> Self {
+        Self::new(Method::Put, path)
+    }
+
+    pub fn delete(path: impl Into<String>) -> Self {
+        Self::new(Method::Delete, path)
+    }
+
+    /// Set the JSON body.
+    pub fn json(mut self, body: Value) -> Self {
+        self.body = Some(body);
+        self
+    }
+
+    /// Run `prepare` before sending.
+    pub fn prepare(mut self, prepare: Prepare) -> Self {
+        self.prepare = Some(prepare);
+        self
     }
 
     /// Say what the request touches, for the scope check.
@@ -123,6 +216,11 @@ impl ApiRequest {
         if set { self.param(key, true) } else { self }
     }
 
+    /// Add `key=value` only when `set`.
+    pub fn flag_value(self, key: &str, value: &str, set: bool) -> Self {
+        if set { self.param(key, value) } else { self }
+    }
+
     /// Mark the request as paginated in the given style.
     pub fn paged(mut self, style: PageStyle, page: &PageArgs) -> Self {
         self.paging = Some(Paging {
@@ -146,6 +244,84 @@ impl ApiRequest {
             }
         }
         q
+    }
+}
+
+/// A `--field` argument: `name=text` sets a string, `name:=json` sets any
+/// JSON value (number, object, array, `null`, ...).
+pub fn parse_field(s: &str) -> Result<(String, Value), String> {
+    let eq = s
+        .find('=')
+        .ok_or_else(|| format!("expected name=text or name:=json, got `{s}`"))?;
+    if eq > 0 && s.as_bytes()[eq - 1] == b':' {
+        let name = &s[..eq - 1];
+        let value = serde_json::from_str(&s[eq + 1..])
+            .map_err(|e| format!("`{name}:=` needs a JSON value: {e}"))?;
+        if name.is_empty() {
+            return Err(format!("missing field name in `{s}`"));
+        }
+        return Ok((name.to_string(), value));
+    }
+    let name = &s[..eq];
+    if name.is_empty() {
+        return Err(format!("missing field name in `{s}`"));
+    }
+    Ok((name.to_string(), Value::String(s[eq + 1..].to_string())))
+}
+
+/// Read a `--data` argument: inline JSON, `@FILE`, or `-` for stdin.
+pub fn read_json_arg(arg: &str) -> Result<Value> {
+    let text = read_text_source(arg)?;
+    serde_json::from_str(&text).with_context(|| format!("`{}` is not valid JSON", short(arg)))
+}
+
+/// Read a JSON object argument (see [`read_json_arg`]).
+pub fn read_json_object(arg: &str) -> Result<Map<String, Value>> {
+    match read_json_arg(arg)? {
+        Value::Object(m) => Ok(m),
+        other => bail!("expected a JSON object, got {}", kind(&other)),
+    }
+}
+
+/// Inline text, `@FILE`, or `-` for stdin.
+pub fn read_text_source(arg: &str) -> Result<String> {
+    if arg == "-" {
+        let mut text = String::new();
+        std::io::Read::read_to_string(&mut std::io::stdin(), &mut text)
+            .context("could not read stdin")?;
+        Ok(text)
+    } else if let Some(path) = arg.strip_prefix('@') {
+        std::fs::read_to_string(path).with_context(|| format!("could not read {path}"))
+    } else {
+        Ok(arg.to_string())
+    }
+}
+
+/// Read a file path argument, or stdin for `-`.
+pub fn read_file_arg(path: &std::path::Path) -> Result<String> {
+    if path.as_os_str() == "-" {
+        read_text_source("-")
+    } else {
+        std::fs::read_to_string(path).with_context(|| format!("could not read {}", path.display()))
+    }
+}
+
+fn short(s: &str) -> String {
+    if s.chars().count() > 40 {
+        format!("{}...", s.chars().take(40).collect::<String>())
+    } else {
+        s.to_string()
+    }
+}
+
+fn kind(v: &Value) -> &'static str {
+    match v {
+        Value::Null => "null",
+        Value::Bool(_) => "a boolean",
+        Value::Number(_) => "a number",
+        Value::String(_) => "a string",
+        Value::Array(_) => "an array",
+        Value::Object(_) => "an object",
     }
 }
 
@@ -211,6 +387,57 @@ mod tests {
             r.query,
             vec![("b".into(), "2".into()), ("d".into(), "true".into())]
         );
+    }
+
+    #[test]
+    fn parse_field_text_and_json() {
+        use serde_json::json;
+        assert_eq!(
+            parse_field("summary=a=b").unwrap(),
+            ("summary".into(), json!("a=b"))
+        );
+        assert_eq!(
+            parse_field("customfield_1:=3").unwrap(),
+            ("customfield_1".into(), json!(3))
+        );
+        assert_eq!(
+            parse_field("labels:=[\"x\"]").unwrap(),
+            ("labels".into(), json!(["x"]))
+        );
+        assert!(parse_field("x:=not json").is_err());
+        assert!(parse_field("=1").is_err());
+        assert!(parse_field(":=1").is_err());
+        assert!(parse_field("novalue").is_err());
+    }
+
+    #[test]
+    fn json_args_inline_and_file() {
+        assert_eq!(read_json_arg("{\"a\":1}").unwrap()["a"], 1);
+        let dir = tempfile_dir();
+        let path = dir.join("body.json");
+        std::fs::write(&path, "[1]").unwrap();
+        assert!(
+            read_json_arg(&format!("@{}", path.display()))
+                .unwrap()
+                .is_array()
+        );
+        assert!(read_json_object(&format!("@{}", path.display())).is_err());
+        assert!(read_json_arg("{nope").is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    fn tempfile_dir() -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("atl-request-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn methods() {
+        assert!(!Method::Get.is_write());
+        assert!(Method::Delete.is_write());
+        assert_eq!(Method::Put.to_string(), "PUT");
+        assert_eq!(ApiRequest::post("/x").method, Method::Post);
     }
 
     #[test]

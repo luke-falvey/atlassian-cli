@@ -27,6 +27,15 @@ async fn agile_commands_match_spec() {
             &["agile", "epic", "get", "ABC-1"],
             &["agile", "epic", "issues", "ABC-1"],
             &["agile", "raw", "/rest/agile/1.0/board/1"],
+            &[
+                "agile", "sprint", "create", "--board", "1", "--name", "Sprint 5", "--goal", "Ship",
+            ],
+            &["agile", "sprint", "update", "2", "--state", "active"],
+            &["agile", "sprint", "delete", "2"],
+            &["agile", "sprint", "move-issues", "2", "ABC-1", "ABC-2"],
+            &["agile", "backlog", "move", "ABC-1"],
+            &["agile", "epic", "move-issues", "ABC-42", "ABC-1"],
+            &["agile", "epic", "remove-issues", "ABC-1"],
         ],
     )
     .await;

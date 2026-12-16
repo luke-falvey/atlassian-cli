@@ -9,9 +9,9 @@ pub mod jira;
 use anyhow::{Result, bail};
 use clap::{Args, Subcommand};
 
-use crate::request::{ApiRequest, parse_key_val};
+use crate::request::{ApiRequest, Method, parse_key_val, read_json_arg};
 
-/// `raw`: GET any path below the base URL. A fallback for endpoints that
+/// `raw`: call any path below the base URL. A fallback for endpoints that
 /// don't have their own command yet.
 #[derive(Debug, Clone, Args)]
 pub struct RawArgs {
@@ -21,6 +21,13 @@ pub struct RawArgs {
     /// Query parameter as key=value. Repeat for several parameters.
     #[arg(short, long = "query", value_name = "KEY=VALUE", value_parser = parse_key_val)]
     pub query: Vec<(String, String)>,
+    /// HTTP method. Anything but GET is a write, refused in read-only mode.
+    #[arg(short = 'X', long, value_enum, default_value = "GET")]
+    pub method: Method,
+    /// JSON request body: inline, `@FILE`, or `-` for stdin. Needs a
+    /// `--method` other than GET.
+    #[arg(short, long, value_name = "JSON")]
+    pub data: Option<String>,
 }
 
 impl RawArgs {
@@ -28,8 +35,15 @@ impl RawArgs {
         if !self.path.starts_with('/') {
             bail!("raw path must start with `/`, got `{}`", self.path);
         }
-        let mut req = ApiRequest::get(self.path.clone()).guard(crate::request::Guard::Raw);
+        let mut req =
+            ApiRequest::new(self.method, self.path.clone()).guard(crate::request::Guard::Raw);
         req.query = self.query.clone();
+        if let Some(data) = &self.data {
+            if self.method == Method::Get {
+                bail!("--data needs --method POST, PUT or DELETE");
+            }
+            req.body = Some(read_json_arg(data)?);
+        }
         Ok(req)
     }
 }
@@ -60,24 +74,39 @@ impl ListGet {
 mod tests {
     use super::*;
 
+    fn raw(path: &str) -> RawArgs {
+        RawArgs {
+            path: path.into(),
+            query: vec![],
+            method: Method::Get,
+            data: None,
+        }
+    }
+
     #[test]
     fn raw_requires_leading_slash() {
-        let raw = RawArgs {
-            path: "rest/api/2/myself".into(),
-            query: vec![],
-        };
-        assert!(raw.to_request().is_err());
+        assert!(raw("rest/api/2/myself").to_request().is_err());
     }
 
     #[test]
     fn raw_passes_query_through() {
-        let raw = RawArgs {
-            path: "/rest/x".into(),
-            query: vec![("a".into(), "1".into())],
-        };
-        let r = raw.to_request().unwrap();
+        let mut args = raw("/rest/x");
+        args.query = vec![("a".into(), "1".into())];
+        let r = args.to_request().unwrap();
         assert_eq!(r.path, "/rest/x");
+        assert_eq!(r.method, Method::Get);
         assert_eq!(r.query, vec![("a".into(), "1".into())]);
+    }
+
+    #[test]
+    fn raw_write_with_body() {
+        let mut args = raw("/rest/x");
+        args.data = Some(r#"{"a": 1}"#.into());
+        assert!(args.to_request().is_err(), "GET with a body");
+        args.method = Method::Post;
+        let r = args.to_request().unwrap();
+        assert_eq!(r.method, Method::Post);
+        assert_eq!(r.body, Some(serde_json::json!({"a": 1})));
     }
 
     #[test]

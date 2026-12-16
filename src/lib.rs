@@ -1,11 +1,14 @@
-//! Read-only command line client for Atlassian Data Center products.
+//! Command line client for Atlassian Data Center products.
 //!
-//! The binary is a thin wrapper around [`execute`], which tests call directly.
+//! Reads are always allowed; writes only when the config sets
+//! `read_only = false`. The binary is a thin wrapper around [`execute`],
+//! which tests call directly.
 
 pub mod cli;
 pub mod client;
 pub mod config;
 pub mod log;
+pub mod prepare;
 pub mod products;
 pub mod request;
 pub mod scope;
@@ -14,7 +17,7 @@ use anyhow::{Context, Result};
 
 pub use cli::Cli;
 pub use client::{Client, Output};
-use config::{Config, Resolved};
+use config::{Config, ReadOnly, Resolved};
 
 /// Load the config file and resolve the settings for the chosen product.
 pub fn resolve_settings(cli: &Cli) -> Result<Resolved> {
@@ -31,11 +34,11 @@ pub fn resolve_settings(cli: &Cli) -> Result<Resolved> {
     )?)
 }
 
-/// Run a parsed command and return what it fetched.
+/// Run a parsed command and return what it fetched or changed.
 ///
-/// The command is checked against the configured scope before anything is
-/// sent; refused commands are logged and fail. List results are filtered
-/// down to the scope afterwards.
+/// Before anything is sent, a write is checked against read-only mode and
+/// every command against the configured scope; refused commands are logged
+/// and fail. List results are filtered down to the scope afterwards.
 pub async fn execute(cli: &Cli) -> Result<Output> {
     let mut request = cli.to_request()?;
     let settings = resolve_settings(cli)?;
@@ -43,6 +46,33 @@ pub async fn execute(cli: &Cli) -> Result<Output> {
         .log
         .clone()
         .map(|path| log::RequestLog::new(path, cli.product.name()));
+    let deny = |err: anyhow::Error| -> anyhow::Error {
+        if let Some(log) = &log
+            && let Err(log_err) = log.denied(&command_line(), &format!("{err:#}"))
+        {
+            return log_err;
+        }
+        err
+    };
+
+    let read_only = if cli.read_only {
+        ReadOnly::On("--read-only (or ATLASSIAN_READ_ONLY) is set".into())
+    } else {
+        settings.read_only.clone()
+    };
+    if request.method.is_write()
+        && let ReadOnly::On(reason) = &read_only
+    {
+        return Err(deny(anyhow::anyhow!(
+            "read-only: this command would send {} {}, and writes are disabled: {reason}. \
+             To allow writes, set `read_only = false` at the top of the config file or in \
+             its [{}] section",
+            request.method,
+            request.path,
+            cli.product.section().name()
+        )));
+    }
+
     let client = Client::new(
         &settings.base_url,
         settings.credentials,
@@ -53,13 +83,9 @@ pub async fn execute(cli: &Cli) -> Result<Output> {
 
     let filter = match scope::authorize(&mut request, &settings.scope, &client).await {
         Ok(filter) => filter,
-        Err(err) => {
-            if let Some(log) = &log {
-                log.denied(&command_line(), &format!("{err:#}"))?;
-            }
-            return Err(err);
-        }
+        Err(err) => return Err(deny(err)),
     };
+    prepare::run(&mut request, &client).await?;
     let output = client.execute(&request).await?;
     Ok(filter.apply(output, &settings.scope))
 }
