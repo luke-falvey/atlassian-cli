@@ -1,12 +1,13 @@
 ---
 name: atlassian-cli
-description: Read data from Atlassian Data Center (self-hosted Jira, Jira Software, Confluence, Bitbucket) with the `atlassian` CLI. Use when asked to look up, list or summarise Jira issues, projects, boards, sprints or epics; search Jira issues or Confluence content by text; Confluence pages, spaces, comments, attachments or page history; or Bitbucket projects, repositories, branches, commits, pull requests or file contents. Read-only: it cannot create or change anything.
+description: Read and change data in Atlassian Data Center (self-hosted Jira, Jira Software, Confluence, Bitbucket) with the `atlassian` CLI. Use when asked to look up, list or summarise Jira issues, projects, boards, sprints or epics; search Jira issues or Confluence content by text; Confluence pages, spaces, comments, attachments or page history; or Bitbucket projects, repositories, branches, commits, pull requests or file contents. Also use to create, update, comment on, transition, assign or link Jira issues; manage sprints, epics and the backlog; create, edit, label or comment on Confluence pages; or create branches and tags and open, comment on, approve, merge or decline Bitbucket pull requests. Writes only work where the user has allowed them.
 ---
 
 # Using the `atlassian` CLI
 
-`atlassian` is a read-only client for Atlassian **Data Center** (self-hosted)
-products. Every command sends HTTP GETs and prints JSON.
+`atlassian` is a client for Atlassian **Data Center** (self-hosted) products.
+Commands print JSON. Most commands only read (HTTP GET); commands marked
+**[write]** in `--help` and the reference create, change or delete things.
 
 ```
 atlassian <product> <resource> <action> [args] [options]
@@ -25,9 +26,18 @@ level.
 
 ## Rules
 
-- **Read-only.** There are no create, update, delete, comment or transition
-  commands. If asked to change something, say the CLI can't, and give the
-  information needed to do it by hand. Never invent a command.
+- **Writes need the user's go-ahead, and their setup.** Only run a
+  **[write]** command when the user asked for that change, and say exactly
+  what you will change first if the request is ambiguous. Writes are refused
+  unless the user has turned them on: a `read-only: ...` error means nothing
+  was sent. Then stop and tell the user; don't retry with `raw` or any other
+  way. Never invent a command.
+- **Read before you write.** Look the thing up first (`issue get`,
+  `issue transitions`, `content get`, `pull-request get`) so you change the
+  right issue, page or pull request, then show the user what changed.
+- **Deletes are permanent** (`jira issue delete`, `confluence content delete`,
+  `agile sprint delete`, `bitbucket branch delete`): only run them when the
+  user asked for that exact deletion.
 - **No query languages.** There is no JQL or CQL. Find Jira issues with
   `jira issue list` and its filters, or by text with `jira issue search
   "<text>"` (same filters). Find Confluence content by text with
@@ -38,9 +48,10 @@ level.
   `atlassian confluence search '"release checklist"'`. `*` and `?` are
   wildcards. Search results don't include page bodies; fetch a page with
   `content get <id> --expand body.storage` to read it.
-- **Stay in scope.** The CLI may only be allowed to read certain Jira
-  projects, Confluence spaces and Bitbucket repositories. Commands outside
-  them fail with `blocked by scope: ...`, which names what is allowed. Don't
+- **Stay in scope.** The CLI may only be allowed to reach certain Jira
+  projects, Confluence spaces and Bitbucket repositories, for reads and
+  writes alike. Commands outside them fail with `blocked by scope: ...`,
+  which names what is allowed. Don't
   look for another way to reach blocked data; tell the user what was blocked.
   Only fetch what the question needs: prefer a specific project, space or
   repository over listing everything.
@@ -55,7 +66,17 @@ level.
 - **`raw` reaches endpoints without a command**, where it's allowed (it's
   often blocked by scope):
   `atlassian jira raw /rest/api/2/issue/ABC-1/editmeta -q expand=projects`.
-  The path starts with the product's `/rest/...` prefix.
+  The path starts with the product's `/rest/...` prefix. `-X POST|PUT|DELETE`
+  with `--data '<json>'` sends a write; prefer a dedicated command.
+- **Setting Jira fields:** `--field name=text` sets a string;
+  `--field name:=json` sets anything else, e.g. `--field customfield_10010:=5`
+  or `--field 'fixVersions:=[{"name":"1.0"}]'`. Find field ids with
+  `jira field list` and what an issue accepts with
+  `jira raw /rest/api/2/issue/ABC-1/editmeta`.
+- **Confluence bodies** are storage format (XHTML) by default:
+  `--body '<p>Hello</p>'`, or `--body-file page.html`. Use
+  `--representation wiki` for wiki markup. `content update` looks up and
+  bumps the version number itself.
 - **IDs:**
   - Jira issues use keys (`ABC-123`).
   - Confluence content uses numeric ids (the `pageId` in a page URL). Find
@@ -101,6 +122,37 @@ level.
 | A file at a branch or commit | `atlassian bitbucket file content PROJ repo path/to/file --at refs/heads/main` (prints raw text, not JSON) |
 | Recent commits touching a path | `atlassian bitbucket commit list PROJ repo --path src/ --limit 20` |
 
+### Changing things ([write] commands)
+
+| Task | Command(s) |
+|---|---|
+| File a bug | `atlassian jira issue create --project ABC --type Bug --summary "Login times out" --description "Steps: ..." --priority High --label auth` |
+| Create a sub-task | `atlassian jira issue create --project ABC --type Sub-task --parent ABC-123 --summary "Write tests"` |
+| Change fields or labels | `atlassian jira issue update ABC-123 --summary "New title" --add-label urgent --remove-label triage` |
+| Set a custom field | `atlassian jira issue update ABC-123 --field customfield_10010:=8` |
+| Comment on an issue | `atlassian jira issue add-comment ABC-123 "Fixed in build 42."` |
+| Move an issue to another status | `atlassian jira issue transitions ABC-123` → `atlassian jira issue transition ABC-123 "In Progress"` (name, target status or id) |
+| Resolve an issue | `atlassian jira issue transition ABC-123 Done --resolution Done --comment "Shipped"` |
+| Assign / unassign | `atlassian jira issue assign ABC-123 alice` · `atlassian jira issue assign ABC-123 none` |
+| Log time | `atlassian jira issue add-worklog ABC-123 --time-spent "1h 30m" --comment "Code review"` |
+| Link two issues | `atlassian jira issue link --type Blocks --inward ABC-1 --outward ABC-2` |
+| Plan a sprint | `atlassian agile sprint create --board <boardId> --name "Sprint 12" --goal "Ship login"` → `atlassian agile sprint move-issues <sprintId> ABC-1 ABC-2` |
+| Start / close a sprint | `atlassian agile sprint update <sprintId> --state active --start 2026-01-05T09:00:00.000Z --end 2026-01-19T17:00:00.000Z` · `atlassian agile sprint update <sprintId> --state closed` |
+| Put issues back in the backlog | `atlassian agile backlog move ABC-1 ABC-2` |
+| Add issues to an epic | `atlassian agile epic move-issues ABC-42 ABC-1 ABC-2` |
+| Create a child page | `atlassian confluence content create --space DEV --title "Release 1.2" --parent <pageId> --body '<p>Notes</p>'` |
+| Edit a page | `atlassian confluence content get <pageId> --expand body.storage,version` → `atlassian confluence content update <pageId> --body-file page.html --message "Add rollback steps"` |
+| Rename a page | `atlassian confluence content update <pageId> --title "New title"` (the body is kept) |
+| Comment on or label a page | `atlassian confluence content add-comment <pageId> --body '<p>Reviewed.</p>'` · `atlassian confluence content add-label <pageId> reviewed` |
+| Branch and tag | `atlassian bitbucket branch create PROJ repo feature/login --from main` · `atlassian bitbucket tag create PROJ repo v1.2.0 --from main --message "Release 1.2.0"` |
+| Open a pull request | `atlassian bitbucket pull-request create PROJ repo --from feature/login --title "Add login" --reviewer bob` (targets the default branch unless `--to`) |
+| Review a pull request | `atlassian bitbucket pull-request comment PROJ repo 42 "LGTM"` · `atlassian bitbucket pull-request approve PROJ repo 42` |
+| Merge or decline | `atlassian bitbucket pull-request merge PROJ repo 42` · `atlassian bitbucket pull-request decline PROJ repo 42 --comment "Superseded by #43"` |
+
+Write commands print the server's response: usually the created or updated
+object (with its new key or id). When the server returns no body, they print
+`{"status": 204}` (or whichever success status it sent).
+
 ## Output shapes
 
 Without `--all`, list commands print the server's page object. With `--all`
@@ -125,7 +177,11 @@ those unchanged.
 |---|---|
 | Configuration errors: `no base URL`, `no username`, `no password`, `could not read config file`, `invalid config file`, or a TLS or certificate error | The CLI isn't set up for this product. Stop, and tell the user the error; they manage the configuration. |
 | `returned 401 Unauthorized` | The configured credentials were rejected (wrong, expired, or the account is locked). Stop, and tell the user. |
-| `blocked by scope: ...` | That project, space, repository or command is outside what the CLI may read. Nothing was sent. Don't retry another way; tell the user what was blocked. |
+| `blocked by scope: ...` | That project, space, repository or command is outside what the CLI may reach. Nothing was sent. Don't retry another way; tell the user what was blocked. |
+| `read-only: ...` | Writes are turned off. Nothing was sent. Stop and tell the user; only they can allow writes. |
+| `no transition called ...` | The issue's workflow doesn't offer that transition now; the message lists the ones it does. |
+| `returned 409 Conflict` | Someone changed the page or pull request at the same time, or it's in the wrong state (e.g. merging a PR with conflicts). Re-read it, then retry if it still makes sense. |
+| `returned 400 Bad Request` on a write | A field is missing or invalid; the message says which. For Jira, check `jira raw /rest/api/2/issue/ABC-1/editmeta` (or `createmeta` for new issues). |
 | `warning: stopped at N results` | `--all` hit its result limit. Narrow the request (a project, status, date or space) rather than paging further. |
 | `returned 403` | The user can't see that resource. |
 | `returned 404` | Wrong key or id. If valid ids return 404 too, the CLI's server address may be wrong; tell the user. |

@@ -2,7 +2,8 @@
 //! instance, so it uses the Jira base URL.
 
 use anyhow::Result;
-use clap::Subcommand;
+use clap::{Subcommand, ValueEnum};
+use serde_json::{Map, Value, json};
 
 use super::RawArgs;
 use crate::request::{ApiRequest, Guard, PageArgs, PageStyle, seg};
@@ -20,7 +21,10 @@ pub enum AgileCommand {
     /// Epics.
     #[command(subcommand)]
     Epic(EpicCmd),
-    /// GET any Jira Software REST path.
+    /// The backlog.
+    #[command(subcommand)]
+    Backlog(BacklogCmd),
+    /// Call any Jira Software REST path (GET by default).
     Raw(RawArgs),
 }
 
@@ -106,6 +110,90 @@ pub enum SprintCmd {
         #[command(flatten)]
         page: PageArgs,
     },
+    /// [write] Create a sprint on a board. It starts as a future sprint.
+    Create {
+        /// Board id (from `agile board list`).
+        #[arg(long)]
+        board: String,
+        /// Sprint name.
+        #[arg(long)]
+        name: String,
+        #[command(flatten)]
+        dates: SprintFields,
+    },
+    /// [write] Rename, start, close or reschedule a sprint. Only the given
+    /// options change.
+    Update {
+        /// Sprint id (from `agile board sprints`).
+        id: String,
+        /// New name.
+        #[arg(long)]
+        name: Option<String>,
+        /// `active` starts a future sprint (needs `--start` and `--end` if
+        /// it has no dates); `closed` completes an active one.
+        #[arg(long, value_enum)]
+        state: Option<SprintState>,
+        #[command(flatten)]
+        dates: SprintFields,
+    },
+    /// [write] Delete a sprint. Its issues go back to the backlog.
+    Delete {
+        /// Sprint id (from `agile board sprints`).
+        id: String,
+    },
+    /// [write] Move issues into a sprint.
+    MoveIssues {
+        /// Sprint id (from `agile board sprints`).
+        id: String,
+        /// Issue keys, e.g. `ABC-1 ABC-2`.
+        #[arg(required = true)]
+        issues: Vec<String>,
+    },
+}
+
+/// Dates and goal of a sprint.
+#[derive(Debug, Clone, Default, clap::Args)]
+pub struct SprintFields {
+    /// Start date, e.g. `2026-01-05T09:00:00.000Z`.
+    #[arg(long)]
+    pub start: Option<String>,
+    /// End date, e.g. `2026-01-19T17:00:00.000Z`.
+    #[arg(long)]
+    pub end: Option<String>,
+    /// Sprint goal.
+    #[arg(long)]
+    pub goal: Option<String>,
+}
+
+impl SprintFields {
+    fn add_to(&self, body: &mut Map<String, Value>) {
+        for (key, value) in [
+            ("startDate", &self.start),
+            ("endDate", &self.end),
+            ("goal", &self.goal),
+        ] {
+            if let Some(v) = value {
+                body.insert(key.into(), json!(v));
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum SprintState {
+    Future,
+    Active,
+    Closed,
+}
+
+#[derive(Debug, Clone, Subcommand)]
+pub enum BacklogCmd {
+    /// [write] Move issues out of their sprints, back to the backlog.
+    Move {
+        /// Issue keys, e.g. `ABC-1 ABC-2`.
+        #[arg(required = true)]
+        issues: Vec<String>,
+    },
 }
 
 #[derive(Debug, Clone, Subcommand)]
@@ -124,6 +212,27 @@ pub enum EpicCmd {
         #[command(flatten)]
         page: PageArgs,
     },
+    /// [write] Add issues to an epic (moving them out of any other epic).
+    MoveIssues {
+        /// Epic id or issue key, e.g. `ABC-42`.
+        id: String,
+        /// Issue keys, e.g. `ABC-1 ABC-2`.
+        #[arg(required = true)]
+        issues: Vec<String>,
+    },
+    /// [write] Take issues out of their epic.
+    RemoveIssues {
+        /// Issue keys, e.g. `ABC-1 ABC-2`.
+        #[arg(required = true)]
+        issues: Vec<String>,
+    },
+}
+
+/// Each issue must be allowed, plus `owner` when given.
+fn issues_guard(owner: Option<Guard>, issues: &[String]) -> Guard {
+    let mut guards: Vec<Guard> = owner.into_iter().collect();
+    guards.extend(issues.iter().map(|k| Guard::JiraIssue(k.clone())));
+    Guard::All(guards)
 }
 
 /// Options shared by the agile issue listings. There is no JQL filter: the
@@ -199,7 +308,57 @@ impl AgileCommand {
                     filter,
                     page,
                 ),
+                SprintCmd::Create { board, name, dates } => {
+                    let board_id: u64 = board
+                        .parse()
+                        .map_err(|_| anyhow::anyhow!("board id `{board}` is not a number"))?;
+                    let mut body = Map::new();
+                    body.insert("name".into(), json!(name));
+                    body.insert("originBoardId".into(), json!(board_id));
+                    dates.add_to(&mut body);
+                    ApiRequest::post(p("/sprint"))
+                        .json(Value::Object(body))
+                        .guard(on_board(board))
+                }
+                SprintCmd::Update {
+                    id,
+                    name,
+                    state,
+                    dates,
+                } => {
+                    let mut body = Map::new();
+                    if let Some(n) = name {
+                        body.insert("name".into(), json!(n));
+                    }
+                    if let Some(st) = state {
+                        let v = st.to_possible_value().expect("no skipped values");
+                        body.insert("state".into(), json!(v.get_name()));
+                    }
+                    dates.add_to(&mut body);
+                    if body.is_empty() {
+                        anyhow::bail!(
+                            "nothing to change: pass --name, --state, --start, --end or --goal"
+                        );
+                    }
+                    // POST is a partial update; PUT would clear the rest.
+                    ApiRequest::post(p(&format!("/sprint/{}", seg(id))))
+                        .json(Value::Object(body))
+                        .guard(sprint(id))
+                }
+                SprintCmd::Delete { id } => {
+                    ApiRequest::delete(p(&format!("/sprint/{}", seg(id)))).guard(sprint(id))
+                }
+                SprintCmd::MoveIssues { id, issues } => {
+                    ApiRequest::post(p(&format!("/sprint/{}/issue", seg(id))))
+                        .json(json!({ "issues": issues }))
+                        .guard(issues_guard(Some(sprint(id)), issues))
+                }
             },
+            AgileCommand::Backlog(BacklogCmd::Move { issues }) => {
+                ApiRequest::post(p("/backlog/issue"))
+                    .json(json!({ "issues": issues }))
+                    .guard(issues_guard(None, issues))
+            }
             AgileCommand::Epic(cmd) => match cmd {
                 EpicCmd::Get { id } => {
                     ApiRequest::get(p(&format!("/epic/{}", seg(id)))).guard(epic(id))
@@ -210,6 +369,14 @@ impl AgileCommand {
                     filter,
                     page,
                 ),
+                EpicCmd::MoveIssues { id, issues } => {
+                    ApiRequest::post(p(&format!("/epic/{}/issue", seg(id))))
+                        .json(json!({ "issues": issues }))
+                        .guard(issues_guard(Some(epic(id)), issues))
+                }
+                EpicCmd::RemoveIssues { issues } => ApiRequest::post(p("/epic/none/issue"))
+                    .json(json!({ "issues": issues }))
+                    .guard(issues_guard(None, issues)),
             },
             AgileCommand::Raw(raw) => return raw.to_request(),
         })

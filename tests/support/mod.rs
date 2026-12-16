@@ -1,10 +1,11 @@
 //! Test support: a mock Atlassian server built from an OpenAPI specification.
 //!
 //! [`SpecMock::start`] reads a spec (OpenAPI 3 or Swagger 2) and registers one
-//! wiremock route per `GET` operation. Each route:
-//! - matches the templated path (`{param}` → one path segment),
+//! wiremock route per `GET`, `POST`, `PUT` and `DELETE` operation. Each route:
+//! - matches the method and the templated path (`{param}` → one path segment),
 //! - requires the expected Basic `Authorization` header,
 //! - requires the operation's mandatory query parameters,
+//! - requires a JSON request body when the spec says the body is required,
 //! - answers with the spec's example response, or a value synthesized from
 //!   the response schema when the spec has no example.
 //!
@@ -78,15 +79,22 @@ pub enum MockBody {
     Empty,
 }
 
-/// One `GET` operation from the spec.
+/// The HTTP methods the mock serves.
+pub const METHODS: &[&str] = &["get", "post", "put", "delete"];
+
+/// One operation from the spec.
 #[derive(Debug, Clone)]
 pub struct Operation {
+    /// Upper-case HTTP method, e.g. `GET`.
+    pub method: String,
     /// Full path template, base path included, e.g. `/rest/api/2/issue/{key}`.
     pub template: String,
     pub regex: Regex,
     pub status: u16,
     pub body: MockBody,
     pub required_query: Vec<String>,
+    /// The spec marks the request body as required.
+    pub requires_body: bool,
     /// Number of path parameters; literal paths win over templated ones.
     pub params: usize,
 }
@@ -97,6 +105,8 @@ impl Operation {
         match &self.body {
             MockBody::Json(v) => Output::Json(v.clone()),
             MockBody::Text(t) => Output::Text(t.clone()),
+            // A write with no response body prints its status.
+            MockBody::Empty if self.method != "GET" => Output::Json(json!({"status": self.status})),
             MockBody::Empty => Output::Json(Value::Null),
         }
     }
@@ -115,7 +125,7 @@ impl SpecMock {
         let operations = operations(&spec);
         assert!(
             !operations.is_empty(),
-            "{} has no GET operations",
+            "{} has no operations",
             spec_file.display()
         );
         let server = MockServer::start().await;
@@ -130,7 +140,8 @@ impl SpecMock {
                 MockBody::Empty => response,
             };
             let expected = auth.clone();
-            Mock::given(method("GET"))
+            let requires_body = op.requires_body;
+            Mock::given(method(op.method.as_str()))
                 .and(path_regex(op.regex.as_str()))
                 .and(move |req: &Request| auth_header(req) == Some(expected.as_str()))
                 .and(move |req: &Request| {
@@ -138,6 +149,7 @@ impl SpecMock {
                         .iter()
                         .all(|name| req.url.query_pairs().any(|(k, _)| k == name.as_str()))
                 })
+                .and(move |req: &Request| !requires_body || has_json_body(req))
                 .respond_with(response)
                 // wiremock picks the lowest priority first: literal segments
                 // (`/branches/default`) beat templates (`/branches/{name}`).
@@ -172,13 +184,23 @@ impl SpecMock {
         format!("{}{}", self.server.uri(), self.context_path)
     }
 
-    /// The operation the mock serves for `path`, mirroring wiremock's
+    /// The `GET` operation the mock serves for `path`, mirroring wiremock's
     /// priority order.
     pub fn operation_for(&self, path: &str) -> Option<&Operation> {
+        self.operation_for_method("GET", path)
+    }
+
+    /// The operation the mock serves for `method` and `path`.
+    pub fn operation_for_method(&self, method: &str, path: &str) -> Option<&Operation> {
         self.operations
             .iter()
-            .filter(|op| op.regex.is_match(path))
+            .filter(|op| op.method == method && op.regex.is_match(path))
             .min_by_key(|op| op.params)
+    }
+
+    /// The requests the mock has received, oldest first.
+    pub async fn received(&self) -> Vec<Request> {
+        self.server.received_requests().await.unwrap_or_default()
     }
 }
 
@@ -186,7 +208,34 @@ fn auth_header(req: &Request) -> Option<&str> {
     req.headers.get("authorization")?.to_str().ok()
 }
 
-/// All `GET` operations in a spec.
+/// The request has a JSON body.
+fn has_json_body(req: &Request) -> bool {
+    let json_type = req
+        .headers
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|ct| ct.contains("json"));
+    json_type && serde_json::from_slice::<Value>(&req.body).is_ok()
+}
+
+/// Whether an operation's request body is required (OpenAPI 3
+/// `requestBody.required`, or a required Swagger 2 `in: body` parameter).
+fn body_required(spec: &Value, op: &Value) -> bool {
+    if let Some(rb) = op.get("requestBody") {
+        return resolve(spec, rb).get("required").and_then(Value::as_bool) == Some(true);
+    }
+    op.get("parameters")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .map(|p| resolve(spec, p))
+        .any(|p| {
+            p.get("in").and_then(Value::as_str) == Some("body")
+                && p.get("required").and_then(Value::as_bool) == Some(true)
+        })
+}
+
+/// All `GET`, `POST`, `PUT` and `DELETE` operations in a spec.
 pub fn operations(spec: &Value) -> Vec<Operation> {
     let base = base_path(spec);
     let Some(paths) = spec.get("paths").and_then(Value::as_object) else {
@@ -194,7 +243,25 @@ pub fn operations(spec: &Value) -> Vec<Operation> {
     };
     let mut ops = Vec::new();
     for (path, item) in paths {
-        let Some(get) = item.get("get") else { continue };
+        for method_name in METHODS {
+            let Some(get) = item.get(*method_name) else {
+                continue;
+            };
+            ops.push(operation(spec, &base, path, item, method_name, get));
+        }
+    }
+    ops
+}
+
+fn operation(
+    spec: &Value,
+    base: &str,
+    path: &str,
+    item: &Value,
+    method_name: &str,
+    get: &Value,
+) -> Operation {
+    {
         let template = format!("{}{}", base, path);
         let (regex, params) = template_regex(&template);
         let (status, body) = response(spec, get);
@@ -215,16 +282,17 @@ pub fn operations(spec: &Value) -> Vec<Operation> {
                 }
             }
         }
-        ops.push(Operation {
+        Operation {
+            method: method_name.to_uppercase(),
             template,
             regex,
             status,
             body,
             required_query,
+            requires_body: body_required(spec, get),
             params,
-        });
+        }
     }
-    ops
 }
 
 /// The path prefix of the API: OpenAPI 3 `servers[0].url` or Swagger 2 `basePath`.
@@ -553,18 +621,22 @@ pub async fn run_cli(base_url: &str, config: &TestConfig, args: &[&str]) -> anyh
 
 /// Run every invocation against a mock built from `spec_file`. Each one must
 /// succeed and print exactly the response the spec describes. All failures
-/// are reported together.
+/// are reported together. Writes are allowed (`read_only = false`).
 pub async fn check_commands_against_spec(spec_file: &str, invocations: &[&[&str]]) {
     let mock = SpecMock::start(&spec_path(spec_file)).await;
-    let config = TestConfig::new();
+    let config = TestConfig::with(&format!("read_only = false\n{}", credentials_toml()));
     let mut failures = Vec::new();
     for args in invocations {
         let cli = Cli::try_parse_from(std::iter::once(&"atlassian").chain(args.iter()))
             .unwrap_or_else(|e| panic!("`{}` does not parse: {e}", args.join(" ")));
-        let path = format!("{}{}", mock.context_path, cli.to_request().unwrap().path);
-        let Some(op) = mock.operation_for(&path) else {
+        let request = cli
+            .to_request()
+            .unwrap_or_else(|e| panic!("`{}`: {e:#}", args.join(" ")));
+        let method = request.method.as_str();
+        let path = format!("{}{}", mock.context_path, request.path);
+        let Some(op) = mock.operation_for_method(method, &path) else {
             failures.push(format!(
-                "`{}`: GET {path} is not in {spec_file}",
+                "`{}`: {method} {path} is not in {spec_file}",
                 args.join(" ")
             ));
             continue;

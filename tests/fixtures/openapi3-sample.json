@@ -77,7 +77,7 @@
       "get": { "responses": { "204": { "description": "Nothing" } } }
     },
     "/api/1/write-only": {
-      "post": { "responses": { "201": { "description": "Not mocked: GET only" } } }
+      "post": { "responses": { "201": { "description": "POST only: a GET is 404" } } }
     }
   },
   "components": {

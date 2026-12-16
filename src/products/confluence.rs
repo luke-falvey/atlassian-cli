@@ -3,9 +3,13 @@
 use anyhow::Result;
 use clap::{Subcommand, ValueEnum};
 
+use std::path::PathBuf;
+
+use serde_json::{Value, json};
+
 use super::RawArgs;
 use super::jira::{parse_period, parse_search_text};
-use crate::request::{ApiRequest, Guard, PageArgs, PageStyle, seg};
+use crate::request::{ApiRequest, Guard, PageArgs, PageStyle, Prepare, read_file_arg, seg};
 use crate::scope::{ContentQuery, cql_string};
 
 const API: &str = "/rest/api";
@@ -32,7 +36,7 @@ pub enum ConfluenceCommand {
     /// Groups.
     #[command(subcommand)]
     Group(GroupCmd),
-    /// GET any Confluence REST path.
+    /// Call any Confluence REST path (GET by default).
     Raw(RawArgs),
 }
 
@@ -272,6 +276,121 @@ pub enum ContentCmd {
         #[arg(long)]
         expand: Option<String>,
     },
+    /// [write] Create a page or blog post. Prints the new content, with its id.
+    Create {
+        /// Space key, e.g. `DEV`.
+        #[arg(long)]
+        space: String,
+        /// Title (unique within the space for pages).
+        #[arg(long)]
+        title: String,
+        /// `page` or `blogpost`.
+        #[arg(long = "type", value_enum, default_value = "page")]
+        content_type: NewContentType,
+        /// Parent page id, to create a child page.
+        #[arg(long, value_name = "ID")]
+        parent: Option<String>,
+        #[command(flatten)]
+        body: BodyArgs,
+    },
+    /// [write] Replace a page's body and/or title. The version number is
+    /// looked up and incremented for you.
+    Update {
+        /// Content id (the `pageId` in a page's URL).
+        id: String,
+        /// New title (default: unchanged).
+        #[arg(long)]
+        title: Option<String>,
+        #[command(flatten)]
+        body: BodyArgs,
+        /// Version comment, shown in the page history.
+        #[arg(long)]
+        message: Option<String>,
+        /// Mark as a minor edit (no notifications to watchers).
+        #[arg(long)]
+        minor_edit: bool,
+    },
+    /// [write] Move content to the space's trash.
+    Delete {
+        /// Content id (the `pageId` in a page's URL).
+        id: String,
+    },
+    /// [write] Add a comment to a page or blog post.
+    AddComment {
+        /// Content id (the `pageId` in a page's URL).
+        id: String,
+        #[command(flatten)]
+        body: BodyArgs,
+    },
+    /// [write] Add labels.
+    AddLabel {
+        /// Content id (the `pageId` in a page's URL).
+        id: String,
+        /// Label names, e.g. `release-notes`.
+        #[arg(required = true)]
+        labels: Vec<String>,
+    },
+    /// [write] Remove a label.
+    RemoveLabel {
+        /// Content id (the `pageId` in a page's URL).
+        id: String,
+        /// Label name.
+        label: String,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum NewContentType {
+    Page,
+    Blogpost,
+}
+
+/// Markup of a body given on the command line.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, ValueEnum)]
+pub enum Representation {
+    /// Confluence storage format (XHTML), as `content get --expand
+    /// body.storage` returns it.
+    #[default]
+    Storage,
+    /// Confluence wiki markup, converted by the server.
+    Wiki,
+}
+
+/// The body of new or updated content.
+#[derive(Debug, Clone, Default, clap::Args)]
+pub struct BodyArgs {
+    /// Body text.
+    #[arg(long, value_name = "TEXT", conflicts_with = "body_file")]
+    pub body: Option<String>,
+    /// Read the body from this file, or `-` for stdin.
+    #[arg(long, value_name = "PATH")]
+    pub body_file: Option<PathBuf>,
+    /// Markup of the body.
+    #[arg(long, value_enum, default_value = "storage")]
+    pub representation: Representation,
+}
+
+impl BodyArgs {
+    /// The `body` object, if a body was given.
+    fn json(&self) -> Result<Option<Value>> {
+        let text = match (&self.body, &self.body_file) {
+            (Some(t), _) => t.clone(),
+            (None, Some(path)) => read_file_arg(path)?,
+            (None, None) => return Ok(None),
+        };
+        let rep = match self.representation {
+            Representation::Storage => "storage",
+            Representation::Wiki => "wiki",
+        };
+        Ok(Some(
+            json!({ rep: { "value": text, "representation": rep } }),
+        ))
+    }
+
+    fn required(&self) -> Result<Value> {
+        self.json()?
+            .ok_or_else(|| anyhow::anyhow!("pass --body or --body-file"))
+    }
 }
 
 #[derive(Debug, Clone, Subcommand)]
@@ -345,7 +464,7 @@ impl ConfluenceCommand {
                         .paged(C, page)
                 }
             },
-            ConfluenceCommand::Content(cmd) => cmd.to_request(),
+            ConfluenceCommand::Content(cmd) => cmd.to_request()?,
             ConfluenceCommand::Search(args) => ApiRequest::get(p("/content/search"))
                 .param("expand", args.expand())
                 .paged(C, &args.page),
@@ -383,7 +502,19 @@ impl ConfluenceCommand {
                 | ContentCmd::Attachments { id, .. }
                 | ContentCmd::Comments { id, .. }
                 | ContentCmd::Labels { id, .. }
-                | ContentCmd::History { id, .. } => Guard::ConfluenceContent(id.clone()),
+                | ContentCmd::History { id, .. }
+                | ContentCmd::Update { id, .. }
+                | ContentCmd::Delete { id }
+                | ContentCmd::AddComment { id, .. }
+                | ContentCmd::AddLabel { id, .. }
+                | ContentCmd::RemoveLabel { id, .. } => Guard::ConfluenceContent(id.clone()),
+                ContentCmd::Create { space, parent, .. } => {
+                    let mut guards = vec![Guard::ConfluenceSpace(space.clone())];
+                    if let Some(parent) = parent {
+                        guards.push(Guard::ConfluenceContent(parent.clone()));
+                    }
+                    Guard::All(guards)
+                }
             },
             ConfluenceCommand::Search(args) => Guard::ConfluenceSearch(args.query()),
             ConfluenceCommand::User(UserCmd::Current) => Guard::Open,
@@ -395,10 +526,10 @@ impl ConfluenceCommand {
 }
 
 impl ContentCmd {
-    fn to_request(&self) -> ApiRequest {
+    fn to_request(&self) -> Result<ApiRequest> {
         use PageStyle::Confluence as C;
         let content = |id: &str, rest: &str| p(&format!("/content/{}{rest}", seg(id)));
-        match self {
+        Ok(match self {
             ContentCmd::List {
                 space,
                 content_type,
@@ -461,7 +592,76 @@ impl ContentCmd {
             ContentCmd::History { id, expand } => {
                 ApiRequest::get(content(id, "/history")).opt("expand", expand.as_ref())
             }
-        }
+            ContentCmd::Create {
+                space,
+                title,
+                content_type,
+                parent,
+                body,
+            } => {
+                let kind = match content_type {
+                    NewContentType::Page => "page",
+                    NewContentType::Blogpost => "blogpost",
+                };
+                let mut req = json!({
+                    "type": kind,
+                    "title": title,
+                    "space": { "key": space },
+                    "body": body.json()?.unwrap_or_else(|| {
+                        json!({ "storage": { "value": "", "representation": "storage" } })
+                    }),
+                });
+                if let Some(parent) = parent {
+                    req["ancestors"] = json!([{ "id": parent }]);
+                }
+                ApiRequest::post(p("/content")).json(req)
+            }
+            ContentCmd::Update {
+                id,
+                title,
+                body,
+                message,
+                minor_edit,
+            } => {
+                let new_body = body.json()?;
+                if title.is_none() && new_body.is_none() {
+                    anyhow::bail!("nothing to change: pass --title, --body or --body-file");
+                }
+                let mut version = json!({ "minorEdit": minor_edit });
+                if let Some(m) = message {
+                    version["message"] = json!(m);
+                }
+                let mut req = json!({ "version": version });
+                if let Some(t) = title {
+                    req["title"] = json!(t);
+                }
+                match new_body {
+                    Some(b) => req["body"] = b,
+                    // A title-only change: Confluence still wants a body,
+                    // so the prepare step keeps the current one.
+                    None => req[crate::prepare::KEEP_BODY] = json!(true),
+                }
+                ApiRequest::put(content(id, ""))
+                    .json(req)
+                    .prepare(Prepare::ConfluenceUpdate { id: id.clone() })
+            }
+            ContentCmd::Delete { id } => ApiRequest::delete(content(id, "")),
+            ContentCmd::AddComment { id, body } => ApiRequest::post(p("/content"))
+                .json(json!({ "type": "comment", "body": body.required()? }))
+                .prepare(Prepare::ConfluenceComment {
+                    container: id.clone(),
+                }),
+            ContentCmd::AddLabel { id, labels } => {
+                let list: Vec<Value> = labels
+                    .iter()
+                    .map(|l| json!({ "prefix": "global", "name": l }))
+                    .collect();
+                ApiRequest::post(content(id, "/label")).json(Value::Array(list))
+            }
+            ContentCmd::RemoveLabel { id, label } => {
+                ApiRequest::delete(content(id, "/label")).param("name", label)
+            }
+        })
     }
 }
 

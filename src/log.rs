@@ -1,5 +1,5 @@
 //! Request log: one JSON line per request the CLI sends or refuses, so people
-//! can review what was read (for example by an LLM agent). Credentials are
+//! can review what was read or changed (for example by an LLM agent). Credentials are
 //! never logged.
 
 use std::fs::OpenOptions;
@@ -27,7 +27,13 @@ impl RequestLog {
     }
 
     /// A request that got a response (or failed to get one).
-    pub fn request(&self, url: &str, status: Option<u16>, items: Option<usize>) -> Result<()> {
+    pub fn request(
+        &self,
+        method: &str,
+        url: &str,
+        status: Option<u16>,
+        items: Option<usize>,
+    ) -> Result<()> {
         let outcome = match status {
             Some(s) if (200..300).contains(&s) => "ok",
             Some(_) => "http_error",
@@ -36,7 +42,7 @@ impl RequestLog {
         self.write(json!({
             "time": now_rfc3339(),
             "product": self.product,
-            "method": "GET",
+            "method": method,
             "url": url,
             "status": status,
             "items": items,
@@ -117,7 +123,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("atl-log-{}", std::process::id()));
         let path = dir.join("nested").join("requests.log");
         let log = RequestLog::new(path.clone(), "jira");
-        log.request("https://j/rest/api/2/myself", Some(200), None)
+        log.request("GET", "https://j/rest/api/2/myself", Some(200), None)
             .unwrap();
         log.denied("jira issue get XYZ-1", "not allowed").unwrap();
         let text = std::fs::read_to_string(&path).unwrap();

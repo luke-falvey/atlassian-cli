@@ -3,10 +3,14 @@
 use anyhow::Result;
 use clap::{Args, Subcommand, ValueEnum};
 
+use serde_json::{Value, json};
+
 use super::RawArgs;
-use crate::request::{ApiRequest, Guard, PageArgs, PageStyle, path_segs, seg};
+use crate::request::{ApiRequest, Guard, PageArgs, PageStyle, Prepare, path_segs, seg};
 
 const API: &str = "/rest/api/latest";
+/// Branch deletion lives in the branch-utils plugin's API.
+const BRANCH_UTILS: &str = "/rest/branch-utils/latest";
 
 #[derive(Debug, Clone, Subcommand)]
 pub enum BitbucketCommand {
@@ -39,7 +43,7 @@ pub enum BitbucketCommand {
     /// Groups (requires admin permission).
     #[command(subcommand)]
     Group(GroupCmd),
-    /// GET any Bitbucket REST path.
+    /// Call any Bitbucket REST path (GET by default).
     Raw(RawArgs),
 }
 
@@ -54,11 +58,29 @@ pub struct RepoRef {
 
 impl RepoRef {
     fn path(&self, rest: &str) -> String {
+        self.path_in(API, rest)
+    }
+
+    fn path_in(&self, api: &str, rest: &str) -> String {
         format!(
-            "{API}/projects/{}/repos/{}{rest}",
+            "{api}/projects/{}/repos/{}{rest}",
             seg(&self.project),
             seg(&self.repo)
         )
+    }
+
+    /// The repository as Bitbucket's request bodies name it.
+    fn json(&self) -> Value {
+        json!({ "slug": self.repo, "project": { "key": self.project } })
+    }
+}
+
+/// `main` → `refs/heads/main`; full refs and commit hashes are kept.
+fn branch_ref(name: &str) -> String {
+    if name.starts_with("refs/") {
+        name.to_string()
+    } else {
+        format!("refs/heads/{name}")
     }
 }
 
@@ -124,6 +146,23 @@ pub enum BranchCmd {
         #[command(flatten)]
         repo: RepoRef,
     },
+    /// [write] Create a branch.
+    Create {
+        #[command(flatten)]
+        repo: RepoRef,
+        /// New branch name, e.g. `feature/login`.
+        name: String,
+        /// Branch, tag or commit to start from.
+        #[arg(long)]
+        from: String,
+    },
+    /// [write] Delete a branch.
+    Delete {
+        #[command(flatten)]
+        repo: RepoRef,
+        /// Branch name, e.g. `feature/login`.
+        name: String,
+    },
 }
 
 #[derive(Debug, Clone, Subcommand)]
@@ -140,6 +179,19 @@ pub enum TagCmd {
         order_by: Option<String>,
         #[command(flatten)]
         page: PageArgs,
+    },
+    /// [write] Create a tag.
+    Create {
+        #[command(flatten)]
+        repo: RepoRef,
+        /// Tag name, e.g. `v1.2.0`.
+        name: String,
+        /// Branch, tag or commit to tag.
+        #[arg(long)]
+        from: String,
+        /// Message, which makes an annotated tag.
+        #[arg(long)]
+        message: Option<String>,
     },
 }
 
@@ -243,6 +295,234 @@ pub enum PullRequestCmd {
         #[command(flatten)]
         page: PageArgs,
     },
+    /// [write] Open a pull request. Prints it, with its id.
+    Create {
+        #[command(flatten)]
+        repo: RepoRef,
+        /// Source branch, e.g. `feature/login`.
+        #[arg(long)]
+        from: String,
+        /// Target branch (default: the repository's default branch).
+        #[arg(long)]
+        to: Option<String>,
+        /// Title.
+        #[arg(long)]
+        title: String,
+        /// Description, in Markdown.
+        #[arg(long)]
+        description: Option<String>,
+        /// Reviewer username. Repeat for several.
+        #[arg(long = "reviewer", value_name = "USER")]
+        reviewers: Vec<String>,
+    },
+    /// [write] Change a pull request's title, description, reviewers or
+    /// target. Anything not given stays as it is.
+    Update {
+        #[command(flatten)]
+        repo: RepoRef,
+        /// Pull request id (the number in its URL).
+        id: u64,
+        /// New title.
+        #[arg(long)]
+        title: Option<String>,
+        /// New description, in Markdown.
+        #[arg(long)]
+        description: Option<String>,
+        /// Reviewer username; replaces the current reviewers. Repeat for
+        /// several.
+        #[arg(long = "reviewer", value_name = "USER")]
+        reviewers: Vec<String>,
+        /// New target branch.
+        #[arg(long)]
+        to: Option<String>,
+    },
+    /// [write] Comment on a pull request.
+    Comment {
+        #[command(flatten)]
+        repo: RepoRef,
+        /// Pull request id (the number in its URL).
+        id: u64,
+        /// Comment text, in Markdown.
+        text: String,
+    },
+    /// [write] Approve a pull request as the current user.
+    Approve {
+        #[command(flatten)]
+        repo: RepoRef,
+        /// Pull request id (the number in its URL).
+        id: u64,
+    },
+    /// [write] Withdraw the current user's approval.
+    Unapprove {
+        #[command(flatten)]
+        repo: RepoRef,
+        /// Pull request id (the number in its URL).
+        id: u64,
+    },
+    /// [write] Merge a pull request.
+    Merge {
+        #[command(flatten)]
+        repo: RepoRef,
+        /// Pull request id (the number in its URL).
+        id: u64,
+        /// Merge commit message (default: the server's).
+        #[arg(long)]
+        message: Option<String>,
+    },
+    /// [write] Decline a pull request.
+    Decline {
+        #[command(flatten)]
+        repo: RepoRef,
+        /// Pull request id (the number in its URL).
+        id: u64,
+        /// Comment explaining why.
+        #[arg(long)]
+        comment: Option<String>,
+    },
+    /// [write] Reopen a declined pull request.
+    Reopen {
+        #[command(flatten)]
+        repo: RepoRef,
+        /// Pull request id (the number in its URL).
+        id: u64,
+    },
+}
+
+impl PullRequestCmd {
+    fn is_write(&self) -> bool {
+        use PullRequestCmd as P;
+        !matches!(
+            self,
+            P::List { .. }
+                | P::Get { .. }
+                | P::Activities { .. }
+                | P::Changes { .. }
+                | P::Commits { .. }
+        )
+    }
+
+    fn write_request(&self) -> Option<ApiRequest> {
+        let pr = |repo: &RepoRef, id: &u64| repo.path(&format!("/pull-requests/{id}"));
+        let reviewers = |users: &[String]| -> Value {
+            users
+                .iter()
+                .map(|u| json!({ "user": { "name": u } }))
+                .collect()
+        };
+        Some(match self {
+            PullRequestCmd::Create {
+                repo,
+                from,
+                to,
+                title,
+                description,
+                reviewers: users,
+            } => {
+                let mut body = json!({
+                    "title": title,
+                    "fromRef": { "id": branch_ref(from), "repository": repo.json() },
+                    "reviewers": reviewers(users),
+                });
+                if let Some(d) = description {
+                    body["description"] = json!(d);
+                }
+                let req = ApiRequest::post(repo.path("/pull-requests"));
+                match to {
+                    Some(to) => {
+                        body["toRef"] = json!({ "id": branch_ref(to), "repository": repo.json() });
+                        req.json(body)
+                    }
+                    None => req.json(body).prepare(Prepare::BitbucketDefaultBranch {
+                        repo: repo.path(""),
+                    }),
+                }
+            }
+            PullRequestCmd::Update {
+                repo,
+                id,
+                title,
+                description,
+                reviewers: users,
+                to,
+            } => {
+                let mut body = serde_json::Map::new();
+                if let Some(t) = title {
+                    body.insert("title".into(), json!(t));
+                }
+                if let Some(d) = description {
+                    body.insert("description".into(), json!(d));
+                }
+                if !users.is_empty() {
+                    body.insert("reviewers".into(), reviewers(users));
+                }
+                if let Some(to) = to {
+                    body.insert("toRef".into(), json!({ "id": branch_ref(to) }));
+                }
+                if body.is_empty() {
+                    return None;
+                }
+                ApiRequest::put(pr(repo, id))
+                    .json(Value::Object(body))
+                    .prepare(Prepare::BitbucketPrUpdate {
+                        pull_request: pr(repo, id),
+                    })
+            }
+            PullRequestCmd::Comment { repo, id, text } => {
+                ApiRequest::post(format!("{}/comments", pr(repo, id))).json(json!({ "text": text }))
+            }
+            PullRequestCmd::Approve { repo, id } => {
+                ApiRequest::post(format!("{}/approve", pr(repo, id)))
+            }
+            PullRequestCmd::Unapprove { repo, id } => {
+                ApiRequest::delete(format!("{}/approve", pr(repo, id)))
+            }
+            PullRequestCmd::Merge { repo, id, message } => {
+                let mut req = ApiRequest::post(format!("{}/merge", pr(repo, id)));
+                if let Some(m) = message {
+                    req = req.json(json!({ "message": m }));
+                }
+                req.prepare(Prepare::BitbucketVersionQuery {
+                    pull_request: pr(repo, id),
+                })
+            }
+            PullRequestCmd::Decline { repo, id, comment } => {
+                let mut req = ApiRequest::post(format!("{}/decline", pr(repo, id)));
+                if let Some(c) = comment {
+                    req = req.json(json!({ "comment": c }));
+                }
+                req.prepare(Prepare::BitbucketVersionQuery {
+                    pull_request: pr(repo, id),
+                })
+            }
+            PullRequestCmd::Reopen { repo, id } => {
+                ApiRequest::post(format!("{}/reopen", pr(repo, id))).prepare(
+                    Prepare::BitbucketVersionQuery {
+                        pull_request: pr(repo, id),
+                    },
+                )
+            }
+            _ => return None,
+        })
+    }
+
+    fn repo(&self) -> &RepoRef {
+        use PullRequestCmd as P;
+        match self {
+            P::List { repo, .. }
+            | P::Get { repo, .. }
+            | P::Activities { repo, .. }
+            | P::Changes { repo, .. }
+            | P::Commits { repo, .. }
+            | P::Create { repo, .. }
+            | P::Update { repo, .. }
+            | P::Comment { repo, .. }
+            | P::Approve { repo, .. }
+            | P::Unapprove { repo, .. }
+            | P::Merge { repo, .. }
+            | P::Decline { repo, .. }
+            | P::Reopen { repo, .. } => repo,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Subcommand)]
@@ -372,6 +652,12 @@ impl BitbucketCommand {
                     .flag("details", *details)
                     .paged(B, page),
                 BranchCmd::Default { repo } => ApiRequest::get(repo.path("/branches/default")),
+                BranchCmd::Create { repo, name, from } => ApiRequest::post(repo.path("/branches"))
+                    .json(json!({ "name": name, "startPoint": from })),
+                BranchCmd::Delete { repo, name } => {
+                    ApiRequest::delete(repo.path_in(BRANCH_UTILS, "/branches"))
+                        .json(json!({ "name": branch_ref(name) }))
+                }
             },
             BitbucketCommand::Tag(TagCmd::List {
                 repo,
@@ -382,6 +668,18 @@ impl BitbucketCommand {
                 .opt("filterText", filter.as_ref())
                 .opt("orderBy", order_by.as_ref())
                 .paged(B, page),
+            BitbucketCommand::Tag(TagCmd::Create {
+                repo,
+                name,
+                from,
+                message,
+            }) => {
+                let mut body = json!({ "name": name, "startPoint": from });
+                if let Some(m) = message {
+                    body["message"] = json!(m);
+                }
+                ApiRequest::post(repo.path("/tags")).json(body)
+            }
             BitbucketCommand::Commit(cmd) => match cmd {
                 CommitCmd::List {
                     repo,
@@ -402,6 +700,13 @@ impl BitbucketCommand {
                         .paged(B, page)
                 }
             },
+            BitbucketCommand::PullRequest(cmd) if cmd.is_write() => {
+                cmd.write_request().ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "nothing to change: pass --title, --description, --reviewer or --to"
+                    )
+                })?
+            }
             BitbucketCommand::PullRequest(cmd) => match cmd {
                 PullRequestCmd::List {
                     repo,
@@ -436,6 +741,7 @@ impl BitbucketCommand {
                     ApiRequest::get(repo.path(&format!("/pull-requests/{id}/commits")))
                         .paged(B, page)
                 }
+                _ => unreachable!("write commands are handled above"),
             },
             BitbucketCommand::File(cmd) => match cmd {
                 FileCmd::List {
@@ -488,20 +794,19 @@ impl BitbucketCommand {
             C::Project(ProjectCmd::Get { key }) => Guard::BitbucketProject(key.clone()),
             C::Repo(RepoCmd::List { .. }) => Guard::BitbucketRepoList,
             C::Repo(RepoCmd::Get { repo: r }) => repo(r),
-            C::Branch(BranchCmd::List { repo: r, .. } | BranchCmd::Default { repo: r }) => repo(r),
-            C::Tag(TagCmd::List { repo: r, .. }) => repo(r),
+            C::Branch(
+                BranchCmd::List { repo: r, .. }
+                | BranchCmd::Default { repo: r }
+                | BranchCmd::Create { repo: r, .. }
+                | BranchCmd::Delete { repo: r, .. },
+            ) => repo(r),
+            C::Tag(TagCmd::List { repo: r, .. } | TagCmd::Create { repo: r, .. }) => repo(r),
             C::Commit(
                 CommitCmd::List { repo: r, .. }
                 | CommitCmd::Get { repo: r, .. }
                 | CommitCmd::Changes { repo: r, .. },
             ) => repo(r),
-            C::PullRequest(
-                PullRequestCmd::List { repo: r, .. }
-                | PullRequestCmd::Get { repo: r, .. }
-                | PullRequestCmd::Activities { repo: r, .. }
-                | PullRequestCmd::Changes { repo: r, .. }
-                | PullRequestCmd::Commits { repo: r, .. },
-            ) => repo(r),
+            C::PullRequest(cmd) => repo(cmd.repo()),
             C::File(
                 FileCmd::List { repo: r, .. }
                 | FileCmd::Browse { repo: r, .. }

@@ -12,11 +12,12 @@ use crate::products::confluence::ConfluenceCommand;
 use crate::products::jira::JiraCommand;
 use crate::request::ApiRequest;
 
-/// Read-only command line client for Atlassian Data Center products.
+/// Command line client for Atlassian Data Center products.
 ///
 /// Server URLs and Basic-auth credentials are read from ~/.atlassian.toml,
 /// with one section per product: [jira] (also used by agile), [confluence]
-/// and [bitbucket].
+/// and [bitbucket]. Write commands (create, update, delete, ...) are refused
+/// unless the file sets `read_only = false`.
 #[derive(Debug, Parser)]
 #[command(name = "atlassian", version)]
 pub struct Cli {
@@ -37,6 +38,17 @@ pub struct Cli {
     /// Print compact JSON instead of pretty-printed JSON.
     #[arg(long, global = true, help_heading = GLOBAL)]
     pub compact: bool,
+
+    /// Refuse write commands for this run, whatever the config file says.
+    /// There is no flag to turn writes on.
+    #[arg(
+        long,
+        global = true,
+        env = "ATLASSIAN_READ_ONLY",
+        hide_env = true,
+        help_heading = GLOBAL
+    )]
+    pub read_only: bool,
 
     #[command(subcommand)]
     pub product: Product,

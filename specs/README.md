@@ -13,7 +13,8 @@ command whose URL isn't in the spec fails its test.
 
 ## Notes
 
-- `tests/jira.rs` runs every jira command against both Jira specs.
+- `tests/jira.rs` runs every jira read command against both Jira specs, and
+  every write command against `jira.json` (the 9.12 file has GETs only).
   `tests/agile.rs` uses `jira.json`, which also covers the agile API.
 - Jira 9.x has no OpenAPI file. The 9.12.0 reference is a single HTML page, and
   the WADL it links to returns "NoSuchKey". `scripts/jira-docs-to-openapi.py`
