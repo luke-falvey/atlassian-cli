@@ -10,12 +10,16 @@ command whose URL isn't in the spec fails its test.
 | `jira-9.12.json` | Jira DC (`/rest/api/2`), GET operations only | 9.12.0 | Converted from https://docs.atlassian.com/software/jira/docs/api/REST/9.12.0/ by `scripts/jira-docs-to-openapi.py` |
 | `confluence.json` | Confluence DC | 10.2.15 | https://dac-static.atlassian.com/server/confluence/10.2.15.swagger.v3.json (page: https://developer.atlassian.com/server/confluence/rest/v10215/) |
 | `bitbucket.json` | Bitbucket DC | 10.2 | https://dac-static.atlassian.com/server/bitbucket/10.2.swagger.v3.json (page: https://developer.atlassian.com/server/bitbucket/rest/v1002/) |
+| `zephyr-scale.json` | Zephyr Scale Server/DC (`/rest/atm/1.0`) | 1.0 | **Unofficial.** Hand-written subset covering the endpoints `zephyr` calls. SmartBear publishes no OpenAPI file for this API. Paths and request bodies were cross-checked against an open-source Zephyr Scale DC client, not against a live server. |
 
 ## Notes
 
 - `tests/jira.rs` runs every jira read command against both Jira specs, and
   every write command against `jira.json` (the 9.12 file has GETs only).
   `tests/agile.rs` uses `jira.json`, which also covers the agile API.
+- `tests/zephyr.rs` uses `zephyr-scale.json`. Edit that file by hand when a
+  `zephyr` command is added; `scripts/fetch-specs.sh` doesn't touch it. Its
+  examples are made up, and searches return plain arrays, as the real API does.
 - Jira 9.x has no OpenAPI file. The 9.12.0 reference is a single HTML page, and
   the WADL it links to returns "NoSuchKey". `scripts/jira-docs-to-openapi.py`
   turns that page into `jira-9.12.json`, keeping paths, query parameters, the

@@ -688,6 +688,288 @@ Call any Jira Software REST path (GET by default)
 | `-X, --method <METHOD>` | HTTP method. Anything but GET is a write, refused in read-only mode (default: `GET`; one of `GET`, `POST`, `PUT`, `DELETE`) |
 | `-d, --data <JSON>` | JSON request body: inline, `@FILE`, or `-` for stdin. Needs a `--method` other than GET |
 
+## `zephyr`
+
+Zephyr Scale test management (test cases, runs, plans). Uses the Jira base URL
+
+### `atlassian zephyr test-case get`
+
+Get a test case by key
+
+| Argument / option | Description |
+|---|---|
+| `<KEY>` | Test case key, e.g. `ABC-T12` |
+| `--fields <FIELDS>` | Comma-separated fields to return, e.g. `key,name,status` |
+
+### `atlassian zephyr test-case search`
+
+Search the test cases of a project
+
+| Argument / option | Description |
+|---|---|
+| `--project <PROJECT>` | Project key, e.g. `ABC` (required) |
+| `--folder <FOLDER>` | Folder path, e.g. `/Regression/Payments` |
+| `--status <STATUS>` | Status, e.g. `Draft`, `Approved` or `Deprecated` |
+| `--priority <PRIORITY>` | Priority, e.g. `High`, `Normal` or `Low` |
+| `--component <COMPONENT>` | Component name |
+| `--owner <OWNER>` | Owner's Jira user key |
+| `--label <LABEL>` | Label. Repeat for several: a test case matches if it has any of them (repeatable) |
+| `--fields <FIELDS>` | Comma-separated fields to return, e.g. `key,name,status` |
+| `--start <START>` | Index of the first result to return |
+| `--limit <LIMIT>` | Maximum number of results per page |
+| `--all` | Follow pagination and print every result as one JSON array |
+
+### `atlassian zephyr test-case for-issue`
+
+Test cases linked to a Jira issue
+
+| Argument / option | Description |
+|---|---|
+| `<ISSUE>` | Jira issue key, e.g. `ABC-123` |
+
+### `atlassian zephyr test-case latest-result`
+
+The latest result of a test case, across all test runs
+
+| Argument / option | Description |
+|---|---|
+| `<KEY>` | Test case key, e.g. `ABC-T12` |
+
+### `atlassian zephyr test-case create`
+
+[write] Create a test case
+
+| Argument / option | Description |
+|---|---|
+| `--project <PROJECT>` | Project key, e.g. `ABC` (required) |
+| `--name <NAME>` | Test case name (required) |
+| `--objective <OBJECTIVE>` | Objective (HTML allowed) |
+| `--precondition <PRECONDITION>` | Precondition (HTML allowed) |
+| `--folder <FOLDER>` | Folder path, e.g. `/Regression`. The folder must exist |
+| `--status <STATUS>` | Status, e.g. `Draft` (case-sensitive) |
+| `--priority <PRIORITY>` | Priority, e.g. `Normal` (case-sensitive) |
+| `--component <COMPONENT>` | Component name |
+| `--owner <OWNER>` | Owner's Jira user key |
+| `--label <LABEL>` | Label. Repeat for several (repeatable) |
+| `--issue <KEY>` | Jira issue key to link, e.g. `ABC-123`. Repeat for several (repeatable) |
+| `--step <TEXT>` | Test step, as `description` or `description\|expected result`. Repeat for several; they replace the whole script (repeatable) |
+| `--field <NAME=VALUE>` | Any other field: `name=text`, or `name:=json` for other values, e.g. `customFields:='{"Team":"Web"}'`. Repeat for several (repeatable) |
+| `--data <JSON>` | Starting request body: inline JSON, `@FILE`, or `-` for stdin. The other options are applied on top |
+
+### `atlassian zephyr test-case update`
+
+[write] Change a test case. Only the given options change; `--label` and `--issue` replace the whole list
+
+| Argument / option | Description |
+|---|---|
+| `<KEY>` | Test case key, e.g. `ABC-T12` |
+| `--name <NAME>` | New name |
+| `--objective <OBJECTIVE>` | Objective (HTML allowed) |
+| `--precondition <PRECONDITION>` | Precondition (HTML allowed) |
+| `--folder <FOLDER>` | Folder path, e.g. `/Regression`. The folder must exist |
+| `--status <STATUS>` | Status, e.g. `Draft` (case-sensitive) |
+| `--priority <PRIORITY>` | Priority, e.g. `Normal` (case-sensitive) |
+| `--component <COMPONENT>` | Component name |
+| `--owner <OWNER>` | Owner's Jira user key |
+| `--label <LABEL>` | Label. Repeat for several (repeatable) |
+| `--issue <KEY>` | Jira issue key to link, e.g. `ABC-123`. Repeat for several (repeatable) |
+| `--step <TEXT>` | Test step, as `description` or `description\|expected result`. Repeat for several; they replace the whole script (repeatable) |
+| `--field <NAME=VALUE>` | Any other field: `name=text`, or `name:=json` for other values, e.g. `customFields:='{"Team":"Web"}'`. Repeat for several (repeatable) |
+| `--data <JSON>` | Starting request body: inline JSON, `@FILE`, or `-` for stdin. The other options are applied on top |
+
+### `atlassian zephyr test-case delete`
+
+[write] Delete a test case
+
+| Argument / option | Description |
+|---|---|
+| `<KEY>` | Test case key, e.g. `ABC-T12` |
+
+### `atlassian zephyr test-case add-result`
+
+[write] Record a result for a test case outside any test run
+
+| Argument / option | Description |
+|---|---|
+| `<KEY>` | Test case key, e.g. `ABC-T12` |
+| `--status <STATUS>` | Result status, e.g. `Pass`, `Fail`, `Blocked` or `Not Executed` |
+| `--environment <ENVIRONMENT>` | Environment name, as listed by `zephyr environment list` |
+| `--comment <COMMENT>` | Comment (HTML allowed) |
+| `--executed-by <EXECUTED_BY>` | Jira user key of who ran the test |
+| `--assigned-to <ASSIGNED_TO>` | Jira user key of who the test is assigned to |
+| `--execution-time <MS>` | How long the test took, in milliseconds |
+| `--field <NAME=VALUE>` | Any other field: `name=text`, or `name:=json` for other values, e.g. `issueLinks:='["ABC-1"]'`. Repeat for several (repeatable) |
+
+### `atlassian zephyr test-run get`
+
+Get a test run by key, with its test cases
+
+| Argument / option | Description |
+|---|---|
+| `<KEY>` | Test run key, e.g. `ABC-R3` (or `ABC-C3`) |
+| `--fields <FIELDS>` | Comma-separated fields to return, e.g. `key,name,status` |
+
+### `atlassian zephyr test-run search`
+
+Search the test runs of a project
+
+| Argument / option | Description |
+|---|---|
+| `--project <PROJECT>` | Project key, e.g. `ABC` (required) |
+| `--folder <FOLDER>` | Folder path, e.g. `/Release 2.0` |
+| `--fields <FIELDS>` | Comma-separated fields to return, e.g. `key,name,status` |
+| `--start <START>` | Index of the first result to return |
+| `--limit <LIMIT>` | Maximum number of results per page |
+| `--all` | Follow pagination and print every result as one JSON array |
+
+### `atlassian zephyr test-run results`
+
+All results recorded in a test run
+
+| Argument / option | Description |
+|---|---|
+| `<KEY>` | Test run key, e.g. `ABC-R3` |
+
+### `atlassian zephyr test-run create`
+
+[write] Create a test run. Its test cases are fixed when it is created
+
+| Argument / option | Description |
+|---|---|
+| `--project <PROJECT>` | Project key, e.g. `ABC` (required) |
+| `--name <NAME>` | Test run name (required) |
+| `--test-case <KEY>` | Test case key to include, e.g. `ABC-T12`. Repeat for several (repeatable) |
+| `--folder <FOLDER>` | Folder path of an existing test-run folder |
+| `--plan <KEY>` | Test plan to add the run to, e.g. `ABC-P1` |
+| `--owner <OWNER>` | Owner's Jira user key |
+| `--planned-start <PLANNED_START>` | Planned start, e.g. `2026-01-05T09:00:00Z` |
+| `--planned-end <PLANNED_END>` | Planned end, e.g. `2026-01-19T17:00:00Z` |
+| `--field <NAME=VALUE>` | Any other field: `name=text`, or `name:=json` for other values. Repeat for several (repeatable) |
+| `--data <JSON>` | Starting request body: inline JSON, `@FILE`, or `-` for stdin. The other options are applied on top |
+
+### `atlassian zephyr test-run delete`
+
+[write] Delete a test run and its results
+
+| Argument / option | Description |
+|---|---|
+| `<KEY>` | Test run key, e.g. `ABC-R3` |
+
+### `atlassian zephyr test-run add-result`
+
+[write] Record a new result for a test case in a test run
+
+| Argument / option | Description |
+|---|---|
+| `<RUN>` | Test run key, e.g. `ABC-R3` |
+| `<TEST_CASE>` | Test case key, e.g. `ABC-T12` |
+| `--status <STATUS>` | Result status, e.g. `Pass`, `Fail`, `Blocked` or `Not Executed` |
+| `--environment <ENVIRONMENT>` | Environment name, as listed by `zephyr environment list` |
+| `--comment <COMMENT>` | Comment (HTML allowed) |
+| `--executed-by <EXECUTED_BY>` | Jira user key of who ran the test |
+| `--assigned-to <ASSIGNED_TO>` | Jira user key of who the test is assigned to |
+| `--execution-time <MS>` | How long the test took, in milliseconds |
+| `--field <NAME=VALUE>` | Any other field: `name=text`, or `name:=json` for other values, e.g. `issueLinks:='["ABC-1"]'`. Repeat for several (repeatable) |
+
+### `atlassian zephyr test-run update-result`
+
+[write] Change the latest result of a test case in a test run. Only the given options change
+
+| Argument / option | Description |
+|---|---|
+| `<RUN>` | Test run key, e.g. `ABC-R3` |
+| `<TEST_CASE>` | Test case key, e.g. `ABC-T12` |
+| `--status <STATUS>` | Result status, e.g. `Pass`, `Fail`, `Blocked` or `Not Executed` |
+| `--environment <ENVIRONMENT>` | Environment name, as listed by `zephyr environment list` |
+| `--comment <COMMENT>` | Comment (HTML allowed) |
+| `--executed-by <EXECUTED_BY>` | Jira user key of who ran the test |
+| `--assigned-to <ASSIGNED_TO>` | Jira user key of who the test is assigned to |
+| `--execution-time <MS>` | How long the test took, in milliseconds |
+| `--field <NAME=VALUE>` | Any other field: `name=text`, or `name:=json` for other values, e.g. `issueLinks:='["ABC-1"]'`. Repeat for several (repeatable) |
+
+### `atlassian zephyr test-plan get`
+
+Get a test plan by key, with its test runs
+
+| Argument / option | Description |
+|---|---|
+| `<KEY>` | Test plan key, e.g. `ABC-P1` |
+| `--fields <FIELDS>` | Comma-separated fields to return, e.g. `key,name,status` |
+
+### `atlassian zephyr test-plan search`
+
+Search the test plans of a project
+
+| Argument / option | Description |
+|---|---|
+| `--project <PROJECT>` | Project key, e.g. `ABC` (required) |
+| `--folder <FOLDER>` | Folder path, e.g. `/Release 2.0` |
+| `--status <STATUS>` | Status, e.g. `Draft` or `Approved` |
+| `--fields <FIELDS>` | Comma-separated fields to return, e.g. `key,name,status` |
+| `--start <START>` | Index of the first result to return |
+| `--limit <LIMIT>` | Maximum number of results per page |
+| `--all` | Follow pagination and print every result as one JSON array |
+
+### `atlassian zephyr test-plan create`
+
+[write] Create a test plan
+
+| Argument / option | Description |
+|---|---|
+| `--project <PROJECT>` | Project key, e.g. `ABC` (required) |
+| `--name <NAME>` | Test plan name (required) |
+| `--objective <OBJECTIVE>` | Objective (HTML allowed) |
+| `--folder <FOLDER>` | Folder path of an existing test-plan folder |
+| `--status <STATUS>` | Status, e.g. `Draft` (case-sensitive) |
+| `--owner <OWNER>` | Owner's Jira user key |
+| `--label <LABEL>` | Label. Repeat for several (repeatable) |
+| `--issue <KEY>` | Jira issue key to link, e.g. `ABC-123`. Repeat for several (repeatable) |
+| `--field <NAME=VALUE>` | Any other field: `name=text`, or `name:=json` for other values. Repeat for several (repeatable) |
+| `--data <JSON>` | Starting request body: inline JSON, `@FILE`, or `-` for stdin. The other options are applied on top |
+
+### `atlassian zephyr test-plan update`
+
+[write] Change a test plan. Only the given options change; `--label` and `--issue` replace the whole list
+
+| Argument / option | Description |
+|---|---|
+| `<KEY>` | Test plan key, e.g. `ABC-P1` |
+| `--name <NAME>` | New name |
+| `--objective <OBJECTIVE>` | Objective (HTML allowed) |
+| `--folder <FOLDER>` | Folder path of an existing test-plan folder |
+| `--status <STATUS>` | Status, e.g. `Draft` (case-sensitive) |
+| `--owner <OWNER>` | Owner's Jira user key |
+| `--label <LABEL>` | Label. Repeat for several (repeatable) |
+| `--issue <KEY>` | Jira issue key to link, e.g. `ABC-123`. Repeat for several (repeatable) |
+| `--field <NAME=VALUE>` | Any other field: `name=text`, or `name:=json` for other values. Repeat for several (repeatable) |
+| `--data <JSON>` | Starting request body: inline JSON, `@FILE`, or `-` for stdin. The other options are applied on top |
+
+### `atlassian zephyr test-plan delete`
+
+[write] Delete a test plan
+
+| Argument / option | Description |
+|---|---|
+| `<KEY>` | Test plan key, e.g. `ABC-P1` |
+
+### `atlassian zephyr folder create`
+
+[write] Create a folder. Parent folders must exist
+
+| Argument / option | Description |
+|---|---|
+| `--project <PROJECT>` | Project key, e.g. `ABC` (required) |
+| `--name <NAME>` | Full folder path, e.g. `/Regression/Payments` (required) |
+| `--type <FOLDER_TYPE>` | What the folder holds (required; one of `test-case`, `test-plan`, `test-run`) |
+
+### `atlassian zephyr environment list`
+
+List the test environments of a project
+
+| Argument / option | Description |
+|---|---|
+| `--project <PROJECT>` | Project key, e.g. `ABC` (required) |
+
 ## `confluence`
 
 Confluence (spaces, content, search, ...)

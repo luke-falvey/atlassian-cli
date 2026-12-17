@@ -10,13 +10,14 @@ use crate::products::agile::AgileCommand;
 use crate::products::bitbucket::BitbucketCommand;
 use crate::products::confluence::ConfluenceCommand;
 use crate::products::jira::JiraCommand;
+use crate::products::zephyr::ZephyrCommand;
 use crate::request::ApiRequest;
 
 /// Command line client for Atlassian Data Center products.
 ///
 /// Server URLs and Basic-auth credentials are read from ~/.atlassian.toml,
-/// with one section per product: [jira] (also used by agile), [confluence]
-/// and [bitbucket]. Write commands (create, update, delete, ...) are refused
+/// with one section per product: [jira] (also used by agile and zephyr),
+/// [confluence] and [bitbucket]. Write commands (create, update, delete, ...) are refused
 /// unless the file sets `read_only = false`.
 #[derive(Debug, Parser)]
 #[command(name = "atlassian", version)]
@@ -64,6 +65,10 @@ pub enum Product {
     /// Jira Software (boards, sprints, epics). Uses the Jira base URL.
     #[command(subcommand, alias = "jira-software")]
     Agile(AgileCommand),
+    /// Zephyr Scale test management (test cases, runs, plans). Uses the Jira
+    /// base URL.
+    #[command(subcommand, alias = "zephyr-scale")]
+    Zephyr(ZephyrCommand),
     /// Confluence (spaces, content, search, ...).
     #[command(subcommand)]
     Confluence(ConfluenceCommand),
@@ -76,7 +81,7 @@ impl Product {
     /// The config section that holds this product's settings.
     pub fn section(&self) -> Section {
         match self {
-            Product::Jira(_) | Product::Agile(_) => Section::Jira,
+            Product::Jira(_) | Product::Agile(_) | Product::Zephyr(_) => Section::Jira,
             Product::Confluence(_) => Section::Confluence,
             Product::Bitbucket(_) => Section::Bitbucket,
         }
@@ -87,6 +92,7 @@ impl Product {
         match self {
             Product::Jira(_) => "jira",
             Product::Agile(_) => "agile",
+            Product::Zephyr(_) => "zephyr",
             Product::Confluence(_) => "confluence",
             Product::Bitbucket(_) => "bitbucket",
         }
@@ -96,6 +102,7 @@ impl Product {
         match self {
             Product::Jira(c) => c.to_request(),
             Product::Agile(c) => c.to_request(),
+            Product::Zephyr(c) => c.to_request(),
             Product::Confluence(c) => c.to_request(),
             Product::Bitbucket(c) => c.to_request(),
         }

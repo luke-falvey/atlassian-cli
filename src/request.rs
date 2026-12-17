@@ -38,19 +38,25 @@ pub enum PageStyle {
     Confluence,
     /// Bitbucket: `start` / `limit`, `isLastPage` / `nextPageStart` in the body.
     Bitbucket,
+    /// Zephyr Scale: `startAt` / `maxResults`, and each page is a plain
+    /// array; a short page is the last one.
+    Zephyr,
 }
+
+/// Page size Zephyr Scale uses when `maxResults` isn't given.
+pub const ZEPHYR_PAGE_SIZE: u64 = 200;
 
 impl PageStyle {
     pub fn start_param(self) -> &'static str {
         match self {
-            PageStyle::Jira => "startAt",
+            PageStyle::Jira | PageStyle::Zephyr => "startAt",
             PageStyle::Confluence | PageStyle::Bitbucket => "start",
         }
     }
 
     pub fn limit_param(self) -> &'static str {
         match self {
-            PageStyle::Jira => "maxResults",
+            PageStyle::Jira | PageStyle::Zephyr => "maxResults",
             PageStyle::Confluence | PageStyle::Bitbucket => "limit",
         }
     }

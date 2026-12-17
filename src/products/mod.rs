@@ -5,6 +5,7 @@ pub mod agile;
 pub mod bitbucket;
 pub mod confluence;
 pub mod jira;
+pub mod zephyr;
 
 use anyhow::{Result, bail};
 use clap::{Args, Subcommand};

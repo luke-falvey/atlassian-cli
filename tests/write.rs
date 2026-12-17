@@ -502,3 +502,151 @@ fn help_marks_write_commands() {
         .success()
         .stdout(predicate::str::contains("[write] Create an issue"));
 }
+
+// ---------- Zephyr Scale ----------
+
+#[tokio::test(flavor = "multi_thread")]
+async fn zephyr_writes_are_read_only_by_default() {
+    let server = MockServer::start().await;
+    forbid_requests(&server).await;
+    let config = TestConfig::new();
+    let err = run_err(
+        args(
+            &server,
+            &config,
+            &[
+                "zephyr",
+                "test-run",
+                "add-result",
+                "ABC-R1",
+                "ABC-T1",
+                "--status",
+                "Pass",
+            ],
+        ),
+        &[],
+    )
+    .await;
+    assert!(err.contains("read-only"), "{err}");
+    assert!(
+        err.contains("POST /rest/atm/1.0/testrun/ABC-R1/testcase/ABC-T1/testresult"),
+        "{err}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn zephyr_result_is_recorded() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path(
+            "/rest/atm/1.0/testrun/ABC-R1/testcase/ABC-T1/testresult",
+        ))
+        .and(header("authorization", expected_auth().as_str()))
+        .and(body_json(json!({"status": "Fail", "comment": "broken"})))
+        .respond_with(ResponseTemplate::new(201).set_body_json(json!({"id": 7})))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let config = writable("");
+    let out = run_ok(args(
+        &server,
+        &config,
+        &[
+            "zephyr",
+            "test-run",
+            "add-result",
+            "ABC-R1",
+            "ABC-T1",
+            "--status",
+            "Fail",
+            "--comment",
+            "broken",
+        ],
+    ))
+    .await;
+    assert_eq!(out, json!({"id": 7}));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn zephyr_writes_check_every_key_against_the_scope() {
+    let server = MockServer::start().await;
+    forbid_requests(&server).await;
+    let config = writable("\n[jira.scope]\nprojects = [\"ABC\"]\n");
+    for rest in [
+        &[
+            "zephyr",
+            "test-run",
+            "add-result",
+            "ABC-R1",
+            "XYZ-T1",
+            "--status",
+            "Pass",
+        ][..],
+        &[
+            "zephyr",
+            "test-run",
+            "create",
+            "--project",
+            "ABC",
+            "--name",
+            "n",
+            "--test-case",
+            "XYZ-T1",
+        ],
+        &[
+            "zephyr",
+            "test-case",
+            "create",
+            "--project",
+            "ABC",
+            "--name",
+            "n",
+            "--issue",
+            "XYZ-1",
+        ],
+        &["zephyr", "test-case", "delete", "XYZ-T1"],
+    ] {
+        let err = run_err(args(&server, &config, rest), &[]).await;
+        assert!(err.contains("blocked by scope"), "{rest:?}: {err}");
+        assert!(err.contains("XYZ"), "{rest:?}: {err}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn zephyr_search_all_pages_until_a_short_page() {
+    let server = MockServer::start().await;
+    for (start, items) in [
+        ("0", json!([{"key": "ABC-T1"}, {"key": "ABC-T2"}])),
+        ("2", json!([{"key": "ABC-T3"}])),
+    ] {
+        Mock::given(method("GET"))
+            .and(path("/rest/atm/1.0/testcase/search"))
+            .and(query_param("query", r#"projectKey = "ABC""#))
+            .and(query_param("startAt", start))
+            .and(query_param("maxResults", "2"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(items))
+            .expect(1)
+            .mount(&server)
+            .await;
+    }
+    let config = TestConfig::new();
+    let out = run_ok(args(
+        &server,
+        &config,
+        &[
+            "zephyr",
+            "test-case",
+            "search",
+            "--project",
+            "ABC",
+            "--all",
+            "--limit",
+            "2",
+        ],
+    ))
+    .await;
+    assert_eq!(
+        out,
+        json!([{"key": "ABC-T1"}, {"key": "ABC-T2"}, {"key": "ABC-T3"}])
+    );
+}
