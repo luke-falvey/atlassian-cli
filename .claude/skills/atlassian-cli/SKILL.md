@@ -1,6 +1,6 @@
 ---
 name: atlassian-cli
-description: Read and change data in Atlassian Data Center (self-hosted Jira, Jira Software, Confluence, Bitbucket) with the `atlassian` CLI. Use when asked to look up, list or summarise Jira issues, projects, boards, sprints or epics; search Jira issues or Confluence content by text; Confluence pages, spaces, comments, attachments or page history; or Bitbucket projects, repositories, branches, commits, pull requests or file contents. Also use to create, update, comment on, transition, assign or link Jira issues; manage sprints, epics and the backlog; create, edit, label or comment on Confluence pages; or create branches and tags and open, comment on, approve, merge or decline Bitbucket pull requests. Writes only work where the user has allowed them.
+description: Read and change data in Atlassian Data Center (self-hosted Jira, Jira Software, Zephyr Scale, Confluence, Bitbucket) with the `atlassian` CLI. Use when asked to look up, list or summarise Jira issues, projects, boards, sprints or epics; Zephyr Scale test cases, test runs (cycles), test plans or test results; search Jira issues or Confluence content by text; Confluence pages, spaces, comments, attachments or page history; or Bitbucket projects, repositories, branches, commits, pull requests or file contents. Also use to create, update, comment on, transition, assign or link Jira issues; manage sprints, epics and the backlog; create Zephyr Scale test cases, runs and plans or record test results; create, edit, label or comment on Confluence pages; or create branches and tags and open, comment on, approve, merge or decline Bitbucket pull requests. Writes only work where the user has allowed them.
 ---
 
 # Using the `atlassian` CLI
@@ -17,6 +17,7 @@ atlassian <product> <resource> <action> [args] [options]
 |---|---|---|
 | `jira` | issues (by key, text search, or listed by project, assignee, status, type, dates), projects, fields | `/rest/api/2` |
 | `agile` | Jira Software boards, sprints, epics, backlog (alias `jira-software`) | `/rest/agile/1.0` |
+| `zephyr` | Zephyr Scale test cases, test runs (cycles), test plans, results, folders, environments (alias `zephyr-scale`) | `/rest/atm/1.0` |
 | `confluence` | text search, spaces, pages/blog posts, page trees, comments, attachments, labels, history | `/rest/api` |
 | `bitbucket` | projects, repos, branches, tags, commits, pull requests, files, users | `/rest/api/latest` |
 
@@ -36,9 +37,9 @@ level.
   `issue transitions`, `content get`, `pull-request get`) so you change the
   right issue, page or pull request, then show the user what changed.
 - **Deletes are permanent** (`jira issue delete`, `confluence content delete`,
-  `agile sprint delete`, `bitbucket branch delete`): only run them when the
+  `agile sprint delete`, `zephyr test-run delete`, `bitbucket branch delete`): only run them when the
   user asked for that exact deletion.
-- **No query languages.** There is no JQL or CQL. Find Jira issues with
+- **No query languages.** There is no JQL, CQL or TQL. Find Jira issues with
   `jira issue list` and its filters, or by text with `jira issue search
   "<text>"` (same filters). Find Confluence content by text with
   `confluence search "<text>"` (`--space`, `--type`, `--title-only`), or by
@@ -55,7 +56,8 @@ level.
   look for another way to reach blocked data; tell the user what was blocked.
   Only fetch what the question needs: prefer a specific project, space or
   repository over listing everything.
-- **Boards, sprints and epics are under `agile`**, not `jira`.
+- **Boards, sprints and epics are under `agile`**, not `jira`. Zephyr Scale
+  test management is under `zephyr`.
 - **`--all` for complete lists.** List commands return one page by default
   (`--start`, `--limit`). `--all` follows every page and prints a single
   **JSON array** of the items, without the page wrapper.
@@ -84,6 +86,8 @@ level.
     tree with `content children` / `content descendants`.
   - Bitbucket repos are `PROJECT REPO-SLUG`; personal projects are
     `~username`.
+  - Zephyr Scale keys: test cases `ABC-T12`, test runs `ABC-R3` (`ABC-C3`
+    on older servers), test plans `ABC-P1`.
 - **Connection settings and credentials are set up by the user.** Don't read,
   create or edit any config files, and don't pass `--config`, `--base-url` or `--ca-cert`.
   If a command fails with a configuration or authentication error, stop and
@@ -120,6 +124,9 @@ level.
 | Review state of a PR | `atlassian bitbucket pull-request get PROJ repo 42` · `bitbucket pull-request activities PROJ repo 42 --all` |
 | Files changed by a PR | `atlassian bitbucket pull-request changes PROJ repo 42 --all` |
 | A file at a branch or commit | `atlassian bitbucket file content PROJ repo path/to/file --at refs/heads/main` (prints raw text, not JSON) |
+| Test cases in a folder | `atlassian zephyr test-case search --project ABC --folder /Regression --fields key,name,status --all` |
+| Tests covering an issue, and how they last went | `atlassian zephyr test-case for-issue ABC-123` → `atlassian zephyr test-case latest-result <caseKey>` |
+| Results of a test cycle | `atlassian zephyr test-run get <runKey>` · `atlassian zephyr test-run results <runKey>` |
 | Recent commits touching a path | `atlassian bitbucket commit list PROJ repo --path src/ --limit 20` |
 
 ### Changing things ([write] commands)
@@ -140,6 +147,10 @@ level.
 | Start / close a sprint | `atlassian agile sprint update <sprintId> --state active --start 2026-01-05T09:00:00.000Z --end 2026-01-19T17:00:00.000Z` · `atlassian agile sprint update <sprintId> --state closed` |
 | Put issues back in the backlog | `atlassian agile backlog move ABC-1 ABC-2` |
 | Add issues to an epic | `atlassian agile epic move-issues ABC-42 ABC-1 ABC-2` |
+| Write a test case | `atlassian zephyr test-case create --project ABC --name "Login works" --folder /Regression --issue ABC-123 --step "Open /login \| The form shows" --step "Sign in \| The dashboard shows"` |
+| Run tests and record results | `atlassian zephyr test-run create --project ABC --name "Sprint 12" --test-case ABC-T1 --test-case ABC-T2` → `atlassian zephyr test-run add-result <runKey> ABC-T1 --status Pass --environment Chrome` |
+| Fix the latest result | `atlassian zephyr test-run update-result <runKey> ABC-T1 --status Fail --comment "Times out"` |
+| Create a test case folder | `atlassian zephyr folder create --project ABC --name /Regression/Login --type test-case` |
 | Create a child page | `atlassian confluence content create --space DEV --title "Release 1.2" --parent <pageId> --body '<p>Notes</p>'` |
 | Edit a page | `atlassian confluence content get <pageId> --expand body.storage,version` → `atlassian confluence content update <pageId> --body-file page.html --message "Add rollback steps"` |
 | Rename a page | `atlassian confluence content update <pageId> --title "New title"` (the body is kept) |
@@ -168,7 +179,7 @@ they print only the items as one array. Where the items are on a page:
 | Bitbucket | `start`, `limit`, `isLastPage`, `nextPageStart` | `values` |
 
 Some endpoints return a plain array, e.g. `jira project list`,
-`jira field list` and most `list` lookups. `--all` leaves
+`jira field list`, most `list` lookups and the Zephyr Scale searches. `--all` leaves
 those unchanged.
 
 ## Troubleshooting

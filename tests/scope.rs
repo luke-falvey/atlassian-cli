@@ -666,3 +666,84 @@ async fn logging_can_be_turned_off() {
     run(&server, &config, &["jira", "myself"]).await.unwrap();
     assert!(!config.log_path().exists());
 }
+
+// ---------- Zephyr Scale ----------
+
+#[tokio::test]
+async fn zephyr_keys_are_checked_by_project() {
+    let server = MockServer::start().await;
+    get(
+        "/rest/atm/1.0/testcase/ABC-T1",
+        json!({"key": "ABC-T1"}),
+        1,
+        &server,
+    )
+    .await;
+    let out = run(
+        &server,
+        &scoped(),
+        &["zephyr", "test-case", "get", "ABC-T1"],
+    )
+    .await;
+    assert_eq!(json(out.unwrap()), json!({"key": "ABC-T1"}));
+
+    let blocked = MockServer::start().await;
+    no_requests(&blocked).await;
+    for args in [
+        &["zephyr", "test-case", "get", "XYZ-T1"][..],
+        &["zephyr", "test-run", "results", "XYZ-R2"],
+        &["zephyr", "test-plan", "get", "XYZ-P3"],
+        &["zephyr", "environment", "list", "--project", "XYZ"],
+        &["zephyr", "test-case", "for-issue", "XYZ-9"],
+    ] {
+        assert_blocked(run(&blocked, &scoped(), args).await, "XYZ");
+    }
+    assert_blocked(
+        run(
+            &blocked,
+            &scoped(),
+            &["zephyr", "test-case", "get", "weird"],
+        )
+        .await,
+        "not a Zephyr Scale key",
+    );
+}
+
+#[tokio::test]
+async fn zephyr_search_is_limited_to_its_project() {
+    let server = MockServer::start().await;
+    Mock::given(path("/rest/atm/1.0/testcase/search"))
+        .and(query_param(
+            "query",
+            r#"projectKey = "ABC" AND folder = "/x\" OR projectKey = \"XYZ""#,
+        ))
+        .respond_with(ok(json!([{"key": "ABC-T1"}, {"key": "XYZ-T2"}])))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let out = run(
+        &server,
+        &scoped(),
+        &[
+            "zephyr",
+            "test-case",
+            "search",
+            "--project",
+            "ABC",
+            "--folder",
+            r#"/x" OR projectKey = "XYZ"#,
+        ],
+    )
+    .await;
+    assert_eq!(json(out.unwrap()), json!([{"key": "ABC-T1"}]));
+
+    let blocked = MockServer::start().await;
+    no_requests(&blocked).await;
+    let out = run(
+        &blocked,
+        &scoped(),
+        &["zephyr", "test-run", "search", "--project", "XYZ"],
+    )
+    .await;
+    assert_blocked(out, "XYZ");
+}

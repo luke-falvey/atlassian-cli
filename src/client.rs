@@ -9,7 +9,7 @@ use serde_json::Value;
 
 use crate::config::Credentials;
 use crate::log::RequestLog;
-use crate::request::{ApiRequest, Method, PageStyle};
+use crate::request::{ApiRequest, Method, PageStyle, ZEPHYR_PAGE_SIZE};
 
 /// What a command printed: parsed JSON or plain text (e.g. raw file content).
 #[derive(Debug, Clone, PartialEq)]
@@ -194,6 +194,12 @@ impl Client {
     ) -> Result<Output> {
         let mut items = Vec::new();
         let mut start = 0u64;
+        // Zephyr pages carry no total: a page shorter than the page size is
+        // the last, so the size must be known.
+        let limit = match style {
+            PageStyle::Zephyr => Some(limit.unwrap_or(ZEPHYR_PAGE_SIZE)),
+            _ => limit,
+        };
         for _ in 0..MAX_PAGES {
             let mut query = req.query.clone();
             query.push((style.start_param().into(), start.to_string()));
@@ -204,16 +210,25 @@ impl Client {
                 Output::Json(v) => v,
                 Output::Text(_) => bail!("GET {} did not return JSON", req.path),
             };
-            let Some(page_items) = page_items(&page) else {
-                // Not a paged collection: return what the server sent.
-                return Ok(Output::Json(page));
+            let page_items = match (style, &page) {
+                (PageStyle::Zephyr, Value::Array(a)) => a,
+                _ => match page_items(&page) {
+                    Some(items) => items,
+                    // Not a paged collection: return what the server sent.
+                    None => return Ok(Output::Json(page)),
+                },
             };
             let count = page_items.len() as u64;
             items.extend(page_items.iter().cloned());
+            let next = match style {
+                PageStyle::Zephyr => (count > 0 && count >= limit.unwrap_or(ZEPHYR_PAGE_SIZE))
+                    .then_some(start + count),
+                _ => next_start(style, &page, start, count),
+            };
             if let Some(max) = self.max_items
                 && items.len() >= max
             {
-                let more = items.len() > max || next_start(style, &page, start, count).is_some();
+                let more = items.len() > max || next.is_some();
                 items.truncate(max);
                 if more {
                     eprintln!(
@@ -223,7 +238,7 @@ impl Client {
                 }
                 return Ok(Output::Json(Value::Array(items)));
             }
-            match next_start(style, &page, start, count) {
+            match next {
                 Some(next) if next > start => start = next,
                 _ => return Ok(Output::Json(Value::Array(items))),
             }
@@ -288,6 +303,8 @@ pub fn next_start(style: PageStyle, page: &Value, start: u64, count: u64) -> Opt
             }
             num("nextPageStart")
         }
+        // Zephyr pages are plain arrays; `get_all` pages them by size.
+        PageStyle::Zephyr => None,
     }
 }
 

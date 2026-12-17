@@ -277,9 +277,54 @@ pub enum Guard {
         repo: String,
     },
     BitbucketRepoList,
+    /// A Zephyr Scale test case, test run (cycle) or test plan key, such
+    /// as `ABC-T12`, `ABC-R3` (or `ABC-C3` on older servers) or `ABC-P1`: its
+    /// project must be allowed.
+    ZephyrKey(String),
+    /// A Zephyr Scale search: its project must be allowed, and results from
+    /// other projects are dropped.
+    ZephyrSearch(ZephyrQuery),
     /// Several things at once, e.g. both issues of a link: each must be
     /// allowed. Used by write commands, whose responses aren't filtered.
     All(Vec<Guard>),
+}
+
+/// A Zephyr Scale search, built from fixed filters rather than free TQL.
+/// [`authorize`] adds the query, always limited to one project.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ZephyrQuery {
+    pub project: String,
+    /// Already-quoted TQL conditions, joined with AND.
+    pub clauses: Vec<String>,
+}
+
+impl ZephyrQuery {
+    /// The TQL query: the project first, then the filters.
+    pub fn tql(&self) -> String {
+        let mut clauses = vec![format!("projectKey = {}", jql_string(&self.project))];
+        clauses.extend(self.clauses.iter().cloned());
+        clauses.join(" AND ")
+    }
+}
+
+/// The project of a Zephyr Scale key: `ABC-T12` (test case), `ABC-C3`
+/// or `ABC-R3` (test run) or `ABC-P1` (test plan) → `ABC`.
+pub fn zephyr_project(key: &str) -> Option<&str> {
+    let (project, rest) = key.rsplit_once('-')?;
+    let mut chars = rest.chars();
+    let kind_ok = chars
+        .next()
+        .is_some_and(|c| matches!(c, 'T' | 'C' | 'P' | 'R'));
+    let digits = chars.as_str();
+    let number_ok = !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit());
+    let project_ok = project
+        .chars()
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic())
+        && project
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_');
+    (kind_ok && number_ok && project_ok).then_some(project)
 }
 
 /// How to drop out-of-scope items from a list response.
@@ -298,6 +343,8 @@ pub enum PostFilter {
     BitbucketProjectKeys,
     /// Items with `slug` and `project.key`.
     BitbucketRepos,
+    /// Zephyr Scale items with a key such as `ABC-T12`.
+    ZephyrKeys,
 }
 
 /// Split an issue key `ABC-123` into its project key.
@@ -587,6 +634,28 @@ async fn authorize_guard(
         } else {
             PostFilter::None
         }),
+        Guard::ZephyrKey(key) => {
+            if restricted {
+                match zephyr_project(key) {
+                    Some(project) => scope.check_jira_project(project)?,
+                    None => {
+                        return Err(denied(format!(
+                            "`{key}` is not a Zephyr Scale key such as ABC-T12, ABC-C3 or ABC-P1"
+                        )));
+                    }
+                }
+            }
+            Ok(PostFilter::None)
+        }
+        Guard::ZephyrSearch(query) => {
+            scope.check_jira_project(&query.project)?;
+            req.query.insert(0, ("query".into(), query.tql()));
+            Ok(if restricted {
+                PostFilter::ZephyrKeys
+            } else {
+                PostFilter::None
+            })
+        }
         Guard::All(guards) => {
             for g in guards {
                 Box::pin(authorize_guard(g, req, scope, client)).await?;
@@ -651,6 +720,9 @@ impl PostFilter {
             PostFilter::BitbucketProjectKeys => {
                 str_at("/key").is_some_and(|k| scope.allows_bitbucket_project(k))
             }
+            PostFilter::ZephyrKeys => str_at("/key")
+                .and_then(zephyr_project)
+                .is_some_and(|p| scope.allows_jira_project(p)),
             PostFilter::BitbucketRepos => match (str_at("/project/key"), str_at("/slug")) {
                 (Some(p), Some(r)) => scope.allows_bitbucket_repo(p, r),
                 _ => false,
@@ -690,6 +762,22 @@ mod tests {
             max_results: None,
             allow_raw: false,
         })
+    }
+
+    #[test]
+    fn zephyr_keys() {
+        assert_eq!(zephyr_project("ABC-T12"), Some("ABC"));
+        assert_eq!(zephyr_project("MY_PROJ-C3"), Some("MY_PROJ"));
+        assert_eq!(zephyr_project("ABC-P1"), Some("ABC"));
+        assert_eq!(zephyr_project("ABC-12"), None);
+        assert_eq!(zephyr_project("ABC-T"), None);
+        assert_eq!(zephyr_project("ABC-X1"), None);
+        assert_eq!(zephyr_project("1AB-T1"), None);
+        let q = ZephyrQuery {
+            project: "ABC".into(),
+            clauses: vec!["status = \"Draft\"".into()],
+        };
+        assert_eq!(q.tql(), "projectKey = \"ABC\" AND status = \"Draft\"");
     }
 
     #[test]

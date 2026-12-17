@@ -1,0 +1,934 @@
+{
+  "openapi": "3.0.1",
+  "info": {
+    "title": "Zephyr Scale Server/Data Center REST API (unofficial, partial)",
+    "version": "1.0",
+    "description": "Hand-written subset of /rest/atm/1.0 covering the endpoints the atlassian CLI calls. Not published by SmartBear."
+  },
+  "servers": [
+    {
+      "url": "http://{baseurl}/rest/atm/1.0",
+      "variables": {
+        "baseurl": {
+          "default": "localhost:8080"
+        }
+      }
+    }
+  ],
+  "paths": {
+    "/testcase": {
+      "post": {
+        "summary": "Create test case",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                },
+                "example": {
+                  "key": "ABC-T2"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/testcase/search": {
+      "get": {
+        "summary": "Search test cases",
+        "parameters": [
+          {
+            "name": "query",
+            "in": "query",
+            "required": true,
+            "description": "TQL, e.g. projectKey = \"ABC\" AND folder = \"/Smoke\"",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "fields",
+            "in": "query",
+            "required": false,
+            "description": "Comma-separated fields",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "startAt",
+            "in": "query",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "maxResults",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "default": 200
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                },
+                "example": [
+                  {
+                    "key": "ABC-T1",
+                    "name": "Login works",
+                    "projectKey": "ABC",
+                    "status": "Approved",
+                    "priority": "Normal",
+                    "folder": "/Smoke",
+                    "labels": [
+                      "ui"
+                    ],
+                    "owner": "JIRAUSER10000",
+                    "issueLinks": [
+                      "ABC-9"
+                    ],
+                    "createdOn": "2026-01-05T09:00:00.000Z",
+                    "testScript": {
+                      "type": "STEP_BY_STEP",
+                      "steps": [
+                        {
+                          "id": 1,
+                          "index": 0,
+                          "description": "Open the page",
+                          "expectedResult": "The form shows"
+                        }
+                      ]
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "/testcase/{testCaseKey}": {
+      "get": {
+        "summary": "Get test case",
+        "parameters": [
+          {
+            "name": "testCaseKey",
+            "in": "path",
+            "required": true,
+            "description": "Test case key, e.g. ABC-T1",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "fields",
+            "in": "query",
+            "required": false,
+            "description": "Comma-separated fields",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                },
+                "example": {
+                  "key": "ABC-T1",
+                  "name": "Login works",
+                  "projectKey": "ABC",
+                  "status": "Approved",
+                  "priority": "Normal",
+                  "folder": "/Smoke",
+                  "labels": [
+                    "ui"
+                  ],
+                  "owner": "JIRAUSER10000",
+                  "issueLinks": [
+                    "ABC-9"
+                  ],
+                  "createdOn": "2026-01-05T09:00:00.000Z",
+                  "testScript": {
+                    "type": "STEP_BY_STEP",
+                    "steps": [
+                      {
+                        "id": 1,
+                        "index": 0,
+                        "description": "Open the page",
+                        "expectedResult": "The form shows"
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "summary": "Update test case (partial)",
+        "parameters": [
+          {
+            "name": "testCaseKey",
+            "in": "path",
+            "required": true,
+            "description": "Test case key, e.g. ABC-T1",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Updated"
+          }
+        }
+      },
+      "delete": {
+        "summary": "Delete test case",
+        "parameters": [
+          {
+            "name": "testCaseKey",
+            "in": "path",
+            "required": true,
+            "description": "Test case key, e.g. ABC-T1",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Deleted"
+          }
+        }
+      }
+    },
+    "/testcase/{testCaseKey}/testresult/latest": {
+      "get": {
+        "summary": "Latest test result",
+        "parameters": [
+          {
+            "name": "testCaseKey",
+            "in": "path",
+            "required": true,
+            "description": "Test case key, e.g. ABC-T1",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                },
+                "example": {
+                  "id": 301,
+                  "key": "ABC-E1",
+                  "testCaseKey": "ABC-T1",
+                  "projectKey": "ABC",
+                  "status": "Pass",
+                  "environment": "Chrome",
+                  "executedBy": "JIRAUSER10000",
+                  "executionTime": 1500,
+                  "actualEndDate": "2026-01-06T10:00:00.000Z",
+                  "comment": "ok"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/issuelink/{issueKey}/testcases": {
+      "get": {
+        "summary": "Test cases linked to an issue",
+        "parameters": [
+          {
+            "name": "issueKey",
+            "in": "path",
+            "required": true,
+            "description": "Jira issue key",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                },
+                "example": [
+                  {
+                    "key": "ABC-T1",
+                    "name": "Login works",
+                    "lastTestResultStatus": "Pass"
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "/testresult": {
+      "post": {
+        "summary": "Create test result outside a run",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                },
+                "example": {
+                  "id": 302
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/testrun": {
+      "post": {
+        "summary": "Create test run",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                },
+                "example": {
+                  "key": "ABC-R2"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/testrun/search": {
+      "get": {
+        "summary": "Search test runs",
+        "parameters": [
+          {
+            "name": "query",
+            "in": "query",
+            "required": true,
+            "description": "TQL, e.g. projectKey = \"ABC\" AND folder = \"/Smoke\"",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "fields",
+            "in": "query",
+            "required": false,
+            "description": "Comma-separated fields",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "startAt",
+            "in": "query",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "maxResults",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "default": 200
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                },
+                "example": [
+                  {
+                    "key": "ABC-R1",
+                    "name": "Sprint 4",
+                    "projectKey": "ABC",
+                    "status": "In Progress",
+                    "folder": "/Release 2.0",
+                    "testPlanKey": "ABC-P1",
+                    "testCaseCount": 1,
+                    "items": [
+                      {
+                        "id": 77,
+                        "index": 0,
+                        "testCaseKey": "ABC-T1",
+                        "status": "Pass"
+                      }
+                    ]
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "/testrun/{testRunKey}": {
+      "get": {
+        "summary": "Get test run",
+        "parameters": [
+          {
+            "name": "testRunKey",
+            "in": "path",
+            "required": true,
+            "description": "Test run key, e.g. ABC-R1",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "fields",
+            "in": "query",
+            "required": false,
+            "description": "Comma-separated fields",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                },
+                "example": {
+                  "key": "ABC-R1",
+                  "name": "Sprint 4",
+                  "projectKey": "ABC",
+                  "status": "In Progress",
+                  "folder": "/Release 2.0",
+                  "testPlanKey": "ABC-P1",
+                  "testCaseCount": 1,
+                  "items": [
+                    {
+                      "id": 77,
+                      "index": 0,
+                      "testCaseKey": "ABC-T1",
+                      "status": "Pass"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "summary": "Delete test run",
+        "parameters": [
+          {
+            "name": "testRunKey",
+            "in": "path",
+            "required": true,
+            "description": "Test run key, e.g. ABC-R1",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Deleted"
+          }
+        }
+      }
+    },
+    "/testrun/{testRunKey}/testresults": {
+      "get": {
+        "summary": "Test results of a run",
+        "parameters": [
+          {
+            "name": "testRunKey",
+            "in": "path",
+            "required": true,
+            "description": "Test run key, e.g. ABC-R1",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                },
+                "example": [
+                  {
+                    "id": 301,
+                    "key": "ABC-E1",
+                    "testCaseKey": "ABC-T1",
+                    "projectKey": "ABC",
+                    "status": "Pass",
+                    "environment": "Chrome",
+                    "executedBy": "JIRAUSER10000",
+                    "executionTime": 1500,
+                    "actualEndDate": "2026-01-06T10:00:00.000Z",
+                    "comment": "ok"
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "/testrun/{testRunKey}/testcase/{testCaseKey}/testresult": {
+      "post": {
+        "summary": "Create test result in a run",
+        "parameters": [
+          {
+            "name": "testRunKey",
+            "in": "path",
+            "required": true,
+            "description": "Test run key, e.g. ABC-R1",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "testCaseKey",
+            "in": "path",
+            "required": true,
+            "description": "Test case key, e.g. ABC-T1",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                },
+                "example": {
+                  "id": 303
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "summary": "Update the latest test result in a run",
+        "parameters": [
+          {
+            "name": "testRunKey",
+            "in": "path",
+            "required": true,
+            "description": "Test run key, e.g. ABC-R1",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "testCaseKey",
+            "in": "path",
+            "required": true,
+            "description": "Test case key, e.g. ABC-T1",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                },
+                "example": {
+                  "id": 301
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/testplan": {
+      "post": {
+        "summary": "Create test plan",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                },
+                "example": {
+                  "key": "ABC-P2"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/testplan/search": {
+      "get": {
+        "summary": "Search test plans",
+        "parameters": [
+          {
+            "name": "query",
+            "in": "query",
+            "required": true,
+            "description": "TQL, e.g. projectKey = \"ABC\" AND folder = \"/Smoke\"",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "fields",
+            "in": "query",
+            "required": false,
+            "description": "Comma-separated fields",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "startAt",
+            "in": "query",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "maxResults",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "default": 200
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                },
+                "example": [
+                  {
+                    "key": "ABC-P1",
+                    "name": "Release 2.0",
+                    "projectKey": "ABC",
+                    "status": "Draft",
+                    "folder": "/",
+                    "labels": [
+                      "release"
+                    ],
+                    "issueLinks": [
+                      "ABC-9"
+                    ],
+                    "testRuns": [
+                      {
+                        "key": "ABC-R1",
+                        "name": "Sprint 4"
+                      }
+                    ]
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "/testplan/{testPlanKey}": {
+      "get": {
+        "summary": "Get test plan",
+        "parameters": [
+          {
+            "name": "testPlanKey",
+            "in": "path",
+            "required": true,
+            "description": "Test plan key, e.g. ABC-P1",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "fields",
+            "in": "query",
+            "required": false,
+            "description": "Comma-separated fields",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                },
+                "example": {
+                  "key": "ABC-P1",
+                  "name": "Release 2.0",
+                  "projectKey": "ABC",
+                  "status": "Draft",
+                  "folder": "/",
+                  "labels": [
+                    "release"
+                  ],
+                  "issueLinks": [
+                    "ABC-9"
+                  ],
+                  "testRuns": [
+                    {
+                      "key": "ABC-R1",
+                      "name": "Sprint 4"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "summary": "Update test plan (partial)",
+        "parameters": [
+          {
+            "name": "testPlanKey",
+            "in": "path",
+            "required": true,
+            "description": "Test plan key, e.g. ABC-P1",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Updated"
+          }
+        }
+      },
+      "delete": {
+        "summary": "Delete test plan",
+        "parameters": [
+          {
+            "name": "testPlanKey",
+            "in": "path",
+            "required": true,
+            "description": "Test plan key, e.g. ABC-P1",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Deleted"
+          }
+        }
+      }
+    },
+    "/folder": {
+      "post": {
+        "summary": "Create folder",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                },
+                "example": {
+                  "id": 12
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/environments": {
+      "get": {
+        "summary": "Test environments of a project",
+        "parameters": [
+          {
+            "name": "projectKey",
+            "in": "query",
+            "required": true,
+            "description": "Project key",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                },
+                "example": [
+                  {
+                    "id": 1,
+                    "name": "Chrome",
+                    "description": "Latest Chrome"
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

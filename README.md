@@ -11,11 +11,12 @@ atlassian <product> <resource> <action> [args]
 |--------------|--------------|---------------------|
 | Jira         | `jira`       | `/rest/api/2`       |
 | Jira Software (Agile) | `agile` (alias `jira-software`) | `/rest/agile/1.0` |
+| Zephyr Scale (test management app for Jira) | `zephyr` (alias `zephyr-scale`) | `/rest/atm/1.0` |
 | Confluence   | `confluence` | `/rest/api`         |
 | Bitbucket    | `bitbucket`  | `/rest/api/latest`  |
 
 Every product can be read, and written to: create and update Jira issues,
-comment, transition, manage sprints, edit Confluence pages, open and merge
+comment, transition, manage sprints, record Zephyr Scale test results, edit Confluence pages, open and merge
 Bitbucket pull requests, and more. **Writes are off until you turn them on**
 with `read_only = false` in the config file (see
 [Allowing writes](#allowing-writes-read_only)); until then the CLI only sends
@@ -61,7 +62,7 @@ password = "my-password"
 # Write commands are refused unless this is false (default: true).
 read_only = false
 
-[jira]          # also used by `agile` (Jira Software)
+[jira]          # also used by `agile` (Jira Software) and `zephyr` (Zephyr Scale)
 base_url = "https://jira.example.com"
 
 [confluence]
@@ -81,8 +82,8 @@ chmod 600 ~/.atlassian.toml
 ```
 
 - **Sections:** each product reads its own section: `[jira]`, `[confluence]`
-  or `[bitbucket]`. `agile` uses `[jira]`, because Jira serves the Jira
-  Software API.
+  or `[bitbucket]`. `agile` and `zephyr` use `[jira]`, because Jira serves
+  the Jira Software and Zephyr Scale APIs.
 - **Authentication:** only HTTP Basic auth is supported. A section's
   `username`/`password` override the top-level ones.
 - **Unknown keys:** a misspelled key is an error, not silently ignored.
@@ -108,7 +109,7 @@ are refused unless the config file allows them:
 |---|---|
 | no `read_only` anywhere | writes refused (the default, so upgrading never turns writes on) |
 | `read_only = false` at the top | writes allowed for every product |
-| `read_only = true` / `false` in `[jira]`, `[confluence]` or `[bitbucket]` | overrides the top-level value for that product (`[jira]` also covers `agile`) |
+| `read_only = true` / `false` in `[jira]`, `[confluence]` or `[bitbucket]` | overrides the top-level value for that product (`[jira]` also covers `agile` and `zephyr`) |
 | `--read-only` or `ATLASSIAN_READ_ONLY=1` | writes refused for this run |
 
 - **Checked first.** A refused write fails with `read-only: ...` before
@@ -129,7 +130,7 @@ Give a product a `scope` table to limit it to the projects, spaces or
 repositories a task needs. This matters most when an LLM agent drives the CLI.
 
 ```toml
-[jira.scope]                       # also limits `agile`
+[jira.scope]                       # also limits `agile` and `zephyr`
 projects = ["ABC", "OPS"]
 
 [confluence.scope]
@@ -159,12 +160,14 @@ For a product with a scope:
   - A board: the projects it shows must all be allowed.
   - A sprint: checked through its board.
   - An epic id: its key is fetched and checked.
+  - Zephyr Scale keys (`ABC-T12`, `ABC-R3`, `ABC-P1`) are checked by the
+    project in the key; no lookup is needed.
 - **Lists are limited and filtered.**
   - `jira issue list` and `jira issue search` only query the allowed
     projects, and `confluence search` only the allowed spaces.
   - `confluence space list` only asks for the allowed spaces.
   - `agile board list` and `confluence content list` need an allowed
-    `--project` or `--space`.
+    `--project` or `--space`. Zephyr searches always need `--project`.
   - Any out-of-scope items in a response are dropped.
 - **Commands that read across the whole instance are refused.** That means
   user and group lookups, Jira filters and dashboards, and `raw` (unless
@@ -204,6 +207,8 @@ atlassian jira issue get ABC-123 --fields summary,status --expand changelog
 atlassian jira issue list --project ABC --open --assignee me --all
 atlassian jira issue search "login timeout" --project ABC --open
 atlassian agile board sprints 42 --state active
+atlassian zephyr test-case search --project ABC --folder /Regression --status Approved
+atlassian zephyr test-run results ABC-R12
 atlassian confluence content list --space DEV --type page --limit 10
 atlassian confluence content get 123456 --expand body.storage,version
 atlassian confluence search "release checklist" --space DEV --type page
@@ -223,6 +228,9 @@ atlassian jira issue transition ABC-123 "In Progress" --comment "Picking this up
 atlassian jira issue add-comment ABC-123 "Fixed in build 42."
 atlassian agile sprint create --board 42 --name "Sprint 12" --goal "Ship login"
 atlassian agile sprint move-issues 1001 ABC-123 ABC-124
+atlassian zephyr test-case create --project ABC --name "Login works" --step "Open /login | The form shows"
+atlassian zephyr test-run create --project ABC --name "Sprint 12" --test-case ABC-T1 --test-case ABC-T2
+atlassian zephyr test-run add-result ABC-R12 ABC-T1 --status Pass --environment Chrome
 atlassian confluence content create --space DEV --title "Release 1.2" --parent 123456 --body-file notes.html
 atlassian confluence content update 123456 --body '<p>New text</p>' --message "Refresh"
 atlassian bitbucket pull-request create PROJ my-repo --from feature/login --title "Add login" --reviewer bob
@@ -251,6 +259,27 @@ atlassian jira raw -X PUT /rest/api/2/issue/ABC-123 --data '{"fields": {"summary
 Use `--help` at any level (`atlassian bitbucket --help`,
 `atlassian jira issue --help`) to see the resources, actions and options.
 
+### Zephyr Scale
+
+`zephyr` covers the Zephyr Scale Server / Data Center API (`/rest/atm/1.0`),
+served by the Jira instance with the Jira base URL and credentials. It is not
+for Zephyr Squad or Zephyr Scale Cloud.
+
+- **Keys:** test cases look like `ABC-T12`, test runs (cycles) `ABC-R3`
+  (`ABC-C3` on older servers) and test plans `ABC-P1`.
+- **Searches** (`test-case search`, `test-run search`, `test-plan search`)
+  take `--project` and fixed filters such as `--folder`, `--status` and
+  `--label`; the CLI builds the TQL query and quotes every value.
+- **Test runs** get their test cases when created (`--test-case`, repeated);
+  the API can't add cases later. Record results with
+  `test-run add-result RUN CASE`, or amend the latest one with
+  `update-result`. `test-case add-result` records a result outside any run.
+- **Steps:** `--step "action | expected result"`, repeated, replaces a test
+  case's whole script. `--field` and `--data` reach any other field, e.g.
+  `--field customFields:='{"Team":"Web"}'`.
+- Endpoints without a command can be called with `atlassian jira raw`,
+  e.g. `atlassian jira raw /rest/atm/1.0/testcase/ABC-T1/attachments`.
+
 ### Text search
 
 `jira issue search <TEXT>` and `confluence search <TEXT>` find issues and
@@ -276,7 +305,8 @@ as-is.
 
 List commands take `--start` and `--limit`, mapped onto each product's own
 parameters (`startAt`/`maxResults` or `start`/`limit`). `--all` follows every
-page and prints the items as one JSON array.
+page and prints the items as one JSON array. Zephyr Scale pages carry no total,
+so there `--all` stops at the first page shorter than the page size.
 
 ## Commands
 
@@ -284,6 +314,7 @@ page and prints the items as one JSON array.
 |---------|-----------|
 | `jira` | `server-info`, `myself`, `issue` (list, search, get, comments, worklogs, transitions, watchers, votes, remote-links; **write:** create, update, delete, assign, transition, add-comment, edit-comment, delete-comment, add-worklog, add-watcher, remove-watcher, link, add-remote-link), `project` (list, get, components, versions, statuses, roles), `user` (get, search), `group` (members, search), `field`, `issue-type`, `issue-link-type`, `priority`, `status`, `resolution`, `filter` (get, favourite), `dashboard`, `raw` |
 | `agile` | `board` (list, get, configuration, sprints, issues, backlog, epics), `sprint` (get, issues; **write:** create, update, delete, move-issues), `epic` (get, issues; **write:** move-issues, remove-issues), `backlog` (**write:** move), `raw` |
+| `zephyr` | `test-case` (get, search, for-issue, latest-result; **write:** create, update, delete, add-result), `test-run` (get, search, results; **write:** create, delete, add-result, update-result), `test-plan` (get, search; **write:** create, update, delete), `folder` (**write:** create), `environment` (list) |
 | `confluence` | `space` (list, get, content), `content` (list, get, children, descendants, attachments, comments, labels, history; **write:** create, update, delete, add-comment, add-label, remove-label), `search`, `user` (current, get), `group` (list, members), `raw` |
 | `bitbucket` | `application-properties`, `project`, `repo`, `branch` (list, default; **write:** create, delete), `tag` (list; **write:** create), `commit` (list, get, changes), `pull-request` (list, get, activities, changes, commits; **write:** create, update, comment, approve, unapprove, merge, decline, reopen), `file` (list, browse, content), `user`, `group`, `raw` (any method) |
 
@@ -366,7 +397,7 @@ same builds without publishing, as does a manual run with no tag.
 | `tests/mock_harness.rs` | Tests the OpenAPI mock server itself against small fixture specs in `tests/fixtures/`. |
 | `tests/cli.rs` | Runs the real binary against hand-built wiremock servers: auth, the config file, `--all` for each paging style, `raw`, text output, errors, and that reads only ever send `GET`. |
 | `tests/write.rs` | Write commands end to end: refused by default and with `--read-only` (nothing sent), the per-product `read_only` override, scope checks on writes, request bodies, and the lookups (transition names, page versions, pull request versions, default branch). |
-| `tests/{jira,agile,confluence,bitbucket}.rs` | Runs every command, reads and writes, against a mock server built from the product's OpenAPI spec in `specs/`. |
+| `tests/{jira,agile,zephyr,confluence,bitbucket}.rs` | Runs every command, reads and writes, against a mock server built from the product's OpenAPI spec in `specs/`. |
 
 The mock server (`tests/support/mod.rs`) reads an OpenAPI 3 or Swagger 2 file
 and registers a route for every `GET`, `POST`, `PUT` and `DELETE` operation.
@@ -382,7 +413,8 @@ Missing or wrong credentials get `401`, and paths that aren't in the spec get
 `404`. A command passes only if it hits a real endpoint and prints exactly
 what the spec says it returns.
 
-The specs are Jira 9.12.0 and 10.0, Confluence 10.2.15 and Bitbucket 10.2. See
+The specs are Jira 9.12.0 and 10.0, Confluence 10.2.15 and Bitbucket 10.2,
+plus a hand-written (unofficial) Zephyr Scale spec. See
 [`specs/README.md`](specs/README.md) for their sources and how to refresh them.
 
 ## Suggested future products
